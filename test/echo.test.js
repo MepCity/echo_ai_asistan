@@ -2355,6 +2355,15 @@ describe('social inbox: replies', () => {
         assert.equal(t.store.session(PHONES.yasir), null);
     });
 
+    it('offers "Tamamını gör" on a quoted reply to an expired item with more to show', async () => {
+        t.trypost.inbox.get('i1').reply_window_ends_at = '2000-01-01T00:00:00Z';
+        t.trypost.inbox.get('i1').media = [{ type: 'image', url: 'https://trypost.test/inbox-media/i1/0?signature=x', width: 40, height: 30, hosted: true }];
+        await t.user.say(PHONES.yasir, 'Teşekkürler', notification.id);
+        const answer = t.whatsapp.last(PHONES.yasir);
+        assert.match(bodyOf(answer), /cevap süresi dolmuş/);
+        assert.deepEqual(answer.interactive.action.buttons.map((button) => button.reply.title), ['Okundu', 'Tamamını gör']);
+    });
+
     it('marks an item read on "Okundu", once', async () => {
         await t.user.tap(PHONES.yasir, idsOf(notification)[2], 'read-1');
         await t.user.tap(PHONES.yasir, idsOf(notification)[2], 'read-1'); // a retried webhook

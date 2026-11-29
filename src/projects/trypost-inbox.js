@@ -970,8 +970,9 @@ export function createInbox({ project, api, names, timeZone, platformName, decis
             const fetched = await fetchCurrent(item);
             if (fetched.gone) return say('Bu etkileşim artık bulunamadı; silinmiş olabilir.');
             const current = slim(fetched.item);
-            if (current.can_reply === false) return offerRead(echo, person, current, 'Bu etkileşime buradan cevap verilemiyor.', messageId);
-            if (windowClosed(current, echo.store.now())) return offerRead(echo, person, current, '⌛ Bu etkileşimin cevap süresi dolmuş.', messageId);
+            const more = Boolean(row.message.templateMore) || imagesOf(fetched.item).length > 0;
+            if (current.can_reply === false) return offerRead(echo, person, current, 'Bu etkileşime buradan cevap verilemiyor.', messageId, more);
+            if (windowClosed(current, echo.store.now())) return offerRead(echo, person, current, '⌛ Bu etkileşimin cevap süresi dolmuş.', messageId, more);
             const previous = previousReply(echo, item, fetched.item);
             const draft = String(text).trim();
             // A new draft for a draft replaces it: its "Gönder" no longer sends.
