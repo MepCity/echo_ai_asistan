@@ -22,6 +22,12 @@ const TEMPLATE_PARAM_MAX = 600;
 // The "Cevapla" prompt is a text message: room for the item's whole text.
 const PROMPT_LIMIT = TEXT_LIMIT - 96;
 const FULL_HINT = 'Mesajın tamamı için bu bildirime “tamamı” yaz.';
+// The hint of an item with a photo (a template cannot carry it; "tamamı" or "Cevapla" sends it).
+const MEDIA_HINT = 'Görseli ve mesajın tamamını görmek için bu bildirime “tamamı” yaz.';
+// TryPost's text for a DM photo: the photo may still be on its way when the webhook comes.
+const IMAGE_LABEL = '🖼️ Görsel gönderdi';
+// TryPost stores at most 4 images per item; Echo never sends more.
+const MAX_IMAGES = 4;
 // A quote-reply asking for an item's whole text (never a reply draft).
 export const FULL_TEXT = /^\s*(tamam[ıiİ]|tümü|heps[iİ]|devam[ıiİ]|full)\s*$/i;
 
@@ -111,6 +117,14 @@ export function replyRequestId(projectId, waMessageId) {
  * "Cevapla" session stays open. "Cevapla" shows the whole text too (its prompt
  * is a text message).
  *
+ * Photos: TryPost's item carries `media` (images as signed URLs). Inside the window each image
+ * follows its notification as a WhatsApp image message, a reply to it ("📷 @ali gönderdi",
+ * kind 'inbox_media', sent once the notification is out). A template cannot carry them, so the
+ * notification of an item with a photo says "Görseli ve mesajın tamamını görmek için bu bildirime
+ * “tamamı” yaz."; "tamamı" sends the text and the images (read again from TryPost, which may have
+ * stored the photo after the webhook), and "Cevapla" sends the images the notification did not.
+ * "Hermes’e bırak" lists them as "Görsel: <url>" lines.
+ *
  * Who is notified (recipients) and who may reply (canReply: `inbox.repliers`,
  * by default the approvers) are separate. Others get "Okundu" only, and their
  * presses and typed replies are refused on the server side.
@@ -172,6 +186,43 @@ export function createInbox({ project, api, names, timeZone, platformName, decis
     // The item without its thread and replies (TryPost's detail), as kept in outbox rows.
     const slim = ({ thread, replies, ...rest }) => rest;
     const itemPath = (item) => `/inbox/items/${encodeURIComponent(String(item.id))}`;
+    /** The item's images TryPost holds (`media[]`, type image, a signed URL), at most MAX_IMAGES. */
+    const imagesOf = (item) =>
+        (Array.isArray(item?.media) ? item.media : [])
+            .filter((media) => media?.type === 'image' && media.hosted !== false && /^https:\/\//i.test(String(media.url ?? '')))
+            .slice(0, MAX_IMAGES);
+    const hasPhoto = (item) => imagesOf(item).length > 0 || String(item?.text ?? '').includes(IMAGE_LABEL);
+
+    /**
+     * Sends each image as a WhatsApp image message ("📷 @ali gönderdi"), inside the 24-hour window
+     * only. `after`: the outbox id of the notification they follow (sent as replies to it once it is
+     * out; left out when it never went out); `replyTo`: a WhatsApp message id to answer instead.
+     * One message per image and dedupe key. Echo sends them by link (TryPost's signed URL), then
+     * uploaded when Meta cannot fetch it (131052/131053), then as a note without the image.
+     */
+    function queueImages(echo, person, item, images, { after = null, replyTo = null, key }) {
+        images.forEach((image, index) => {
+            const count = images.length > 1 ? ` (${index + 1}/${images.length})` : '';
+            echo.enqueue({
+                project: project.id,
+                itemId: String(item.id),
+                kind: 'inbox_media',
+                person,
+                message: {
+                    text: `📷 ${who(item)} gönderdi${count}`,
+                    media: { type: 'image', url: String(image.url) },
+                    withoutMedia: `📷 ${who(item)} bir görsel gönderdi${count}; WhatsApp’a aktarılamadı, TryPost panelinden bakabilirsin.`,
+                    item: slim(item),
+                    ...(after ? { after } : {}),
+                    ...(replyTo ? { replyTo } : {}),
+                    onlyInWindow: true,
+                },
+                dedupeKey: `${key}:${index}`,
+            });
+        });
+    }
+    /** The dedupe key prefix of the images queued with a person's notification of an item. */
+    const notificationImagesKey = (item, person) => `${project.id}:inbox-media:${item.id}:${person.id}`;
 
     /** "01:06’da" (with the day when it is not today), in the project's time zone. */
     function atTime(ms, now) {
@@ -268,8 +319,9 @@ export function createInbox({ project, api, names, timeZone, platformName, decis
         if (item.can_reply === false) details.push('Bu etkileşime buradan cevap verilemiyor.');
         if (item.permalink) details.push(`🔗 ${item.permalink}`);
         const hints = replier && item.can_reply !== false ? ['Cevap yazmak için bu mesajı yanıtlayabilirsin.'] : [];
+        const photo = hasPhoto(item);
         const body = (text, cut) => {
-            const tail = cut ? [FULL_HINT, ...hints] : hints;
+            const tail = photo ? [MEDIA_HINT, ...hints] : cut ? [FULL_HINT, ...hints] : hints;
             return [`${head}${text}”`, ...details, ...(tail.length ? ['', ...tail] : [])].join('\n');
         };
         const room = (cut) => BODY_LIMIT - BODY_MARGIN - body('', cut).length;
@@ -303,10 +355,12 @@ export function createInbox({ project, api, names, timeZone, platformName, decis
         return { message: { text: lines.join('\n'), buttons, items }, template };
     }
 
+    /** One notification per recipient, followed by the item's images (inside the window). */
     function queueItem(echo, item) {
+        const images = imagesOf(item);
         for (const member of recipients()) {
             const { message, template } = itemMessage(item, canReply(member.person));
-            echo.enqueue({
+            const id = echo.enqueue({
                 project: project.id,
                 itemId: String(item.id),
                 kind: 'inbox',
@@ -315,6 +369,7 @@ export function createInbox({ project, api, names, timeZone, platformName, decis
                 template,
                 dedupeKey: `${project.id}:inbox:${item.id}:${member.person.id}`,
             });
+            if (id && images.length) queueImages(echo, member.person, item, images, { after: id, key: notificationImagesKey(item, member.person) });
         }
     }
 
@@ -378,6 +433,8 @@ export function createInbox({ project, api, names, timeZone, platformName, decis
                 `Kanal: ${platform(item)} · ${kindWord(item)}`,
                 `Kimden: ${[item.author?.name, item.author?.handle ? `@${String(item.author.handle).replace(/^@/, '')}` : null].filter(Boolean).join(' ') || 'bilinmiyor'}`,
                 `Metin: “${excerpt(item.text, 1000)}”`,
+                // The photos as TryPost's signed URLs (about 7 days), one line each: Hermes reads them as text.
+                ...imagesOf(item).map((image) => `Görsel: ${image.url}`),
                 ...(item.post ? [`Gönderi: “${excerpt(item.post.excerpt, 200)}”`] : []),
                 ...(item.permalink ? [`Bağlantı: ${item.permalink}`] : []),
                 item.can_reply === false
@@ -699,14 +756,20 @@ export function createInbox({ project, api, names, timeZone, platformName, decis
         const replyTo = row.wa_message_id ?? messageId;
         let item = row.message.item;
         if (!String(item.text ?? '').trim()) item = echo.store.socialItem(project.id, item.id)?.item ?? item;
-        if (!String(item.text ?? '').trim()) {
+        // TryPost's copy when the snapshot has no text, and for a photo: its image may have been
+        // stored after the notification, and its signed URL is fresh.
+        let current = null;
+        if (!String(item.text ?? '').trim() || hasPhoto(item)) {
             const fetched = await fetchCurrent(item);
-            if (!fetched.gone) item = fetched.item;
+            if (!fetched.gone && !fetched.stale) current = fetched.item;
+            if (!fetched.gone && !String(item.text ?? '').trim()) item = fetched.item;
         }
         const text = String(item.text ?? '').trim();
         if (!text) return echo.reply(person, 'Bu etkileşimin metni artık bulunamıyor.', replyTo, project.id, row.id, key(0));
         const parts = chunkText(`📄 Mesajın tamamı (${platform(item)}, ${who(item)}):\n“${text}”`);
         parts.forEach((part, index) => echo.reply(person, part, replyTo, project.id, row.id, key(index)));
+        const images = imagesOf(current).length ? imagesOf(current) : imagesOf(item);
+        queueImages(echo, person, current ?? item, images, { replyTo, key: key('image') });
     }
 
     return {
@@ -794,6 +857,12 @@ export function createInbox({ project, api, names, timeZone, platformName, decis
                 const whole = String(current.text ?? '').trim() || '(metin yok)';
                 const cut = whole.length > room;
                 say([`${head}${clip(whole, room)}”`, ...rest, ...(cut ? [FULL_HINT] : [])].join('\n'));
+                // The photos, unless they already came with the notification (outside the window they did not).
+                const images = imagesOf(fetched.item).filter((_, index) => {
+                    const earlier = echo.store.outboxByDedupe(`${notificationImagesKey(item, person)}:${index}`);
+                    return !['sent', 'delivered', 'read'].includes(earlier?.status);
+                });
+                queueImages(echo, person, current, images, { replyTo: row.wa_message_id ?? messageId, key: `${project.id}:inbox-media-reply:${item.id}:${person.id}` });
                 return;
             }
             if (action === 'ib_hermes') return toHermes(echo, person, [item], messageId, progress, say);

@@ -242,6 +242,9 @@ export function createStore(db, now = () => Date.now()) {
         reschedule: q(`UPDATE outbox SET status = 'pending', next_attempt_at = ?, last_error = ?, updated_at = ? WHERE id = ?`),
         fail: q(`UPDATE outbox SET status = 'failed', last_error = ?, updated_at = ? WHERE id = ?`),
         skip: q(`UPDATE outbox SET status = 'skipped', last_error = ?, updated_at = ? WHERE id = ?`),
+        // Waiting, not failing: back to pending without counting the try.
+        defer: q(`UPDATE outbox SET status = 'pending', attempts = MAX(attempts - 1, 0), next_attempt_at = ?, last_error = ?, updated_at = ? WHERE id = ?`),
+        outboxByDedupe: q(`SELECT * FROM outbox WHERE dedupe_key = ?`),
         setStatus: q(`UPDATE outbox SET status = ?, last_error = COALESCE(?, last_error), updated_at = ? WHERE wa_message_id = ?`),
         recoverStuck: q(`UPDATE outbox SET status = 'pending', updated_at = ? WHERE status = 'sending' AND updated_at < ?`),
         receive: q(`INSERT OR IGNORE INTO inbox (wa_message_id, phone, payload_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`),
@@ -376,6 +379,8 @@ export function createStore(db, now = () => Date.now()) {
         reschedule: (id, delayMs, error) => statements.reschedule.run(now() + delayMs, error, now(), id),
         fail: (id, error) => statements.fail.run(error, now(), id),
         skip: (id, reason) => statements.skip.run(reason, now(), id),
+        defer: (id, delayMs, reason) => statements.defer.run(now() + delayMs, reason, now(), id),
+        outboxByDedupe: (key) => parse(statements.outboxByDedupe.get(key)) ?? null,
         setStatusByWaId: (waId, status, error = null) => statements.setStatus.run(status, error, now(), waId).changes,
         recoverStuck: (olderThanMs) => statements.recoverStuck.run(now(), now() - olderThanMs).changes,
         /** Stores an inbound WhatsApp message. @returns {boolean} true the first time this id is seen */

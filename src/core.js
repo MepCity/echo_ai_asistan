@@ -20,6 +20,9 @@ const MEDIA_LIMITS = { image: 5 * 1024 * 1024, video: 16 * 1024 * 1024 };
 const MEDIA_LINK = 0;
 const MEDIA_UPLOAD = 1;
 const MEDIA_NONE = 2;
+// A message that follows another one (`message.after`) waits this long between looks while that one is not out yet.
+const AFTER_POLL_MS = 15_000;
+const SENT_STATES = new Set(['sent', 'delivered', 'read']);
 // Forwarding to the assistant: a chat should not wait hours, so it gives up after about 20 minutes.
 const ASSISTANT_BACKOFF_MS = [15_000, 60_000, 5 * 60_000, 15 * 60_000];
 const ASSISTANT_TEXTS = {
@@ -83,6 +86,11 @@ const CANCEL = /^\s*(iptal|vazgeç|vazgec)\s*$/i;
  * media id (cached per URL for 25 days); when that fails too, the message goes
  * without media: `message.withoutMedia` (text) and `template.withoutMedia`
  * (another template) say how.
+ *
+ * `message.after` (an outbox id) makes a message follow another one: it waits
+ * (without counting a try) while that one is not out yet, goes as a reply to
+ * it once it is (unless `replyTo` says otherwise), and is skipped when that
+ * one was never sent.
  *
  * handleAction / handleText throw when they could not finish. An error with
  * `retryable = true` (the project is down, 5xx, 429) keeps the inbound message
@@ -475,6 +483,19 @@ export function createEcho({ config, store, whatsapp, log = () => {}, fetchImpl 
         if (row.message.onlyInWindow && !windowOpen) {
             store.skip(row.id, 'outside the 24-hour window');
             return;
+        }
+
+        if (row.message.after) {
+            const first = store.outbox(row.message.after);
+            if (first && (first.status === 'pending' || first.status === 'sending')) {
+                store.defer(row.id, AFTER_POLL_MS, 'waiting for the message it follows');
+                return;
+            }
+            if (!first?.wa_message_id || !SENT_STATES.has(first.status)) {
+                store.skip(row.id, 'the message it follows was not sent');
+                return;
+            }
+            if (!row.message.replyTo) row = { ...row, message: { ...row.message, replyTo: first.wa_message_id } };
         }
 
         let mode = row.media_mode ?? MEDIA_LINK;

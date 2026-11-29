@@ -3229,3 +3229,148 @@ describe('social inbox: long texts', () => {
         assert.deepEqual(chunkText('kısa'), ['kısa']);
     });
 });
+
+describe('social inbox: photos', () => {
+    const IMG1 = 'https://trypost.test/inbox-media/i1/0?expires=1800000000&signature=a1';
+    const IMG2 = 'https://trypost.test/inbox-media/i1/1?expires=1800000000&signature=b2';
+    const photoItem = (overrides = {}) =>
+        inboxItem({
+            kind: 'message',
+            post: null,
+            permalink: null,
+            text: 'Afişimiz bu\n🖼️ Görsel gönderdi',
+            reply_window_ends_at: '2026-11-12T11:59:00Z',
+            media: [
+                { type: 'image', url: IMG1, width: 1080, height: 1350, hosted: true },
+                { type: 'image', url: IMG2, width: 1080, height: 1080, hosted: true },
+                { type: 'video', url: 'https://cdn.example/v.mp4', width: null, height: null, hosted: false },
+            ],
+            ...overrides,
+        });
+    const imagesTo = (t, phone) => t.whatsapp.to(phone).filter((message) => message.type === 'image');
+    const mediaRows = (t) => t.db.prepare(`SELECT * FROM outbox WHERE kind = 'inbox_media' ORDER BY id`).all();
+    const HINT = 'Görseli ve mesajın tamamını görmek için bu bildirime “tamamı” yaz.';
+
+    it('sends each image after the notification, as a reply to it, inside the window only', async () => {
+        const t = setup();
+        await t.user.hello(PHONES.yasir);
+        await receiveItem(t, photoItem());
+
+        const [notification, ...rest] = t.whatsapp.to(PHONES.yasir).slice(-3);
+        assert.equal(notification.type, 'interactive');
+        assert.match(bodyOf(notification), new RegExp(`\n${HINT}\n`));
+        assert.deepEqual(
+            rest.map((message) => [message.type, message.image.link, message.image.caption, message.context.message_id]),
+            [
+                ['image', IMG1, '📷 @ali gönderdi (1/2)', notification.id],
+                ['image', IMG2, '📷 @ali gönderdi (2/2)', notification.id],
+            ],
+        );
+        // The video is not sent; Ayşe and Mehmet (no window) get the template and no image.
+        for (const phone of [PHONES.ayse, PHONES.mehmet]) {
+            assert.equal(t.whatsapp.last(phone).type, 'template');
+            assert.equal(imagesTo(t, phone).length, 0);
+        }
+        assert.deepEqual(
+            mediaRows(t).map((row) => row.status),
+            ['sent', 'sent', 'skipped', 'skipped', 'skipped', 'skipped'],
+        );
+    });
+
+    it('waits for a notification that is retried, and drops the images of one that failed', async () => {
+        const t = setup();
+        await t.user.hello(PHONES.yasir);
+        await t.user.hello(PHONES.ayse);
+        await t.user.hello(PHONES.mehmet);
+        t.whatsapp.failNext(new WhatsAppError('rate limited', { status: 429, retryable: true }));
+        t.whatsapp.failNext(new WhatsAppError('invalid number', { code: 131026, status: 400 }));
+        await receiveItem(t, photoItem({ media: [{ type: 'image', url: IMG1, width: 10, height: 10, hosted: true }] }));
+
+        // Yasir's notification is waiting for its retry: his image waits too (without using up its tries).
+        assert.equal(imagesTo(t, PHONES.yasir).length, 0);
+        // Ayşe's notification failed for good: no image either. Mehmet's went out, so did his image.
+        assert.equal(imagesTo(t, PHONES.ayse).length, 0);
+        assert.equal(imagesTo(t, PHONES.mehmet)[0].context.message_id, t.whatsapp.to(PHONES.mehmet).at(-2).id);
+
+        await later(t, 31_000);
+        const notification = t.whatsapp.to(PHONES.yasir).at(-2);
+        assert.equal(notification.type, 'interactive');
+        assert.equal(imagesTo(t, PHONES.yasir)[0].context.message_id, notification.id);
+        const rows = Object.fromEntries(mediaRows(t).map((row) => [row.recipient, row]));
+        assert.equal(rows[PHONES.ayse].status, 'skipped');
+        assert.equal(rows[PHONES.yasir].attempts, 1);
+    });
+
+    it('sends the text and the images on "tamamı", reading the photo TryPost stored after the webhook', async () => {
+        const t = setup();
+        // The webhook came before TryPost had the photo.
+        await receiveItem(t, photoItem({ media: [] }));
+        const template = t.whatsapp.last(PHONES.mehmet);
+        assert.equal(template.type, 'template');
+        assert.equal(mediaRows(t).length, 0);
+        t.trypost.inbox.set('i1', photoItem());
+
+        await t.user.say(PHONES.mehmet, 'tamamı', template.id);
+        const [text, first, second] = t.whatsapp.to(PHONES.mehmet).slice(-3);
+        assert.equal(text.text.body, '📄 Mesajın tamamı (Instagram, @ali):\n“Afişimiz bu\n🖼️ Görsel gönderdi”');
+        assert.deepEqual([first.image.link, second.image.link], [IMG1, IMG2]);
+        for (const message of [text, first, second]) assert.equal(message.context.message_id, template.id);
+
+        // Quoting an image works like quoting the notification.
+        await t.user.say(PHONES.mehmet, 'tamamı', second.id);
+        assert.equal(t.whatsapp.to(PHONES.mehmet).at(-3).context.message_id, second.id);
+        assert.equal(imagesTo(t, PHONES.mehmet).length, 4);
+    });
+
+    it('sends the images on "Cevapla" when the notification could not carry them, and never twice', async () => {
+        const t = setup();
+        await t.user.hello(PHONES.yasir);
+        await receiveItem(t, photoItem());
+        const template = t.whatsapp.last(PHONES.ayse);
+        assert.equal(template.type, 'template');
+
+        await t.user.tap(PHONES.ayse, idsOf(template)[0]); // Cevapla, outside the window: opens it
+        const [prompt, first, second] = t.whatsapp.to(PHONES.ayse).slice(-3);
+        assert.match(prompt.text.body, /^✍️ Cevabını yaz: Instagram mesajı, @ali:/);
+        assert.deepEqual([first.image.link, second.image.link], [IMG1, IMG2]);
+        assert.equal(first.context.message_id, template.id);
+
+        // Yasir got them with his notification: "Cevapla" sends no copy.
+        const before = imagesTo(t, PHONES.yasir).length;
+        await t.user.tap(PHONES.yasir, idsOf(t.whatsapp.to(PHONES.yasir).at(-3))[0]);
+        assert.match(t.whatsapp.last(PHONES.yasir).text.body, /^✍️ Cevabını yaz/);
+        assert.equal(imagesTo(t, PHONES.yasir).length, before);
+        // Ayşe's second "Cevapla" sends them no more.
+        await t.user.say(PHONES.ayse, 'iptal');
+        await t.user.tap(PHONES.ayse, idsOf(template)[0]);
+        assert.equal(imagesTo(t, PHONES.ayse).length, 2);
+    });
+
+    it('leaves an item without media as it was', async () => {
+        const t = setup();
+        await t.user.hello(PHONES.yasir);
+        await receiveItem(t, inboxItem());
+        const notification = t.whatsapp.last(PHONES.yasir);
+        assert.equal(notification.type, 'interactive');
+        assert.doesNotMatch(bodyOf(notification), /Görseli/);
+        await t.user.say(PHONES.yasir, 'tamamı', notification.id);
+        assert.equal(t.whatsapp.last(PHONES.yasir).type, 'text');
+        assert.equal(mediaRows(t).length, 0);
+        assert.equal(imagesTo(t, PHONES.yasir).length, 0);
+    });
+
+    it('hands the image URLs to Hermes as "Görsel:" lines', async () => {
+        const hermes = await fakeHermes();
+        try {
+            const t = setup({ assistant: { url: hermes.url } });
+            await t.user.say(PHONES.yasir, 'merhaba', null, 'hello-1');
+            await receiveItem(t, photoItem());
+            await t.user.tap(PHONES.yasir, idsOf(t.whatsapp.to(PHONES.yasir).at(-3))[1], 'tap-h');
+            const body = hermes.messages().at(-1).text.body;
+            assert.match(body, new RegExp(`\nGörsel: ${IMG1.replace(/[?.]/g, '\\$&')}\nGörsel: ${IMG2.replace(/[?.]/g, '\\$&')}\n`));
+            assert.doesNotMatch(body, /v\.mp4/);
+        } finally {
+            await hermes.close();
+        }
+    });
+});

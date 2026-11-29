@@ -59,7 +59,8 @@ quote-reply; it never guesses.
 
 `inbox.item_received` (same signing) carries `data.item` = `{id, platform, kind:
 "comment"|"message", author:{name, handle}, text, permalink, post:{id, excerpt}|null,
-received_at, can_reply, reply_window_ends_at|null}`. Echo notifies the project's
+received_at, can_reply, reply_window_ends_at|null, media:[{type, url, width, height,
+hosted}]}`. Echo notifies the project's
 members (or `inbox.recipients`) once per item id: an interactive message inside
 the 24h window, the `yeni_etkilesim` template outside it, with **Cevapla ·
 Hermes'e bırak · Okundu**.
@@ -130,6 +131,19 @@ Hermes'e bırak · Okundu**.
   reply draft, and leaves an open "Cevapla" session open. The text comes from
   the stored notification, else TryPost. **Cevapla** also shows the whole text
   (up to ~4000 characters, else cut with the same hint).
+- **Photos**: `media` entries with `type: "image"` (TryPost's temporary signed
+  URLs, at most 4) follow the interactive notification as WhatsApp image
+  messages, each a reply to it ("📷 @ali gönderdi (1/2)"), once the
+  notification is out and only inside the 24h window (kind `inbox_media`, sent
+  by link, uploaded on 131052/131053, else a note without the image). A
+  template cannot carry them, so the notification of an item with a photo
+  (a `media` image or TryPost's "🖼️ Görsel gönderdi" label) says "Görseli ve
+  mesajın tamamını görmek için bu bildirime “tamamı” yaz.". "tamamı" sends the
+  text and the images, read again from TryPost (it may have stored the photo
+  after the webhook); "Cevapla" sends the images the person's notification did
+  not. Other attachments (`hosted: false`, e.g. a video) are not sent.
+  "Hermes'e bırak" adds a "Görsel: <url>" line per image to the text Hermes
+  gets.
 
 ## Contract with TryPost
 
