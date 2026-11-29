@@ -756,10 +756,10 @@ export function createTryPostProject(project, { fetchImpl = globalThis.fetch, ti
             );
         },
 
-        async handleText({ echo, person, row, mode, text, messageId, progress = {} }) {
+        async handleText({ echo, person, row, mode, text, messageId, progress = {}, quoted = false }) {
             const member = memberByPhone(person.phone);
             if (!member) return;
-            if (row.kind.startsWith('inbox')) return inbox.handleText({ echo, person, row, mode, text, messageId, progress });
+            if (row.kind.startsWith('inbox')) return inbox.handleText({ echo, person, row, mode, text, messageId, progress, quoted });
             const reply = (body, dedupeKey = null) => echo.reply(person, body, messageId, project.id, row.id, dedupeKey);
             try {
                 if (mode === 'revise' && row.kind === 'approval' && can(member, 'approver')) {

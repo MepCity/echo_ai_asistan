@@ -12,6 +12,58 @@ const CONFIRM_LIMIT = 1000;
 // The request_id prefix of every reply Echo sends (replyRequestId); TryPost's `via: echo` comes from it.
 const ECHO_REQUEST_PREFIX = 'echo-ib-';
 
+// Meta's limits: an interactive body or a rendered template body takes 1024 characters, a text message 4096.
+// Lengths are counted in UTF-16 units (an emoji counts 2), which is never less than what Meta counts.
+const BODY_LIMIT = 1024;
+const TEXT_LIMIT = 4096;
+const BODY_MARGIN = 24;
+// The "@author: text" parameter ({{3}}) of the notification templates is never longer than this.
+const TEMPLATE_PARAM_MAX = 600;
+// The "Cevapla" prompt is a text message: room for the item's whole text.
+const PROMPT_LIMIT = TEXT_LIMIT - 96;
+const FULL_HINT = 'Mesajın tamamı için bu bildirime “tamamı” yaz.';
+// A quote-reply asking for an item's whole text (never a reply draft).
+export const FULL_TEXT = /^\s*(tamam[ıiİ]|tümü|heps[iİ]|devam[ıiİ]|full)\s*$/i;
+
+/**
+ * The bodies of the notification templates (deploy/oracle/create-templates.sh):
+ * {{1}} platform, {{2}} kind, {{3}} "@author: text". The {{3}} limit is
+ * computed from the longest configured one, so the rendered body stays within
+ * BODY_LIMIT; a template not listed here counts as the longest one listed.
+ */
+export const INBOX_TEMPLATE_BODIES = {
+    yeni_etkilesim: '📥 {{1}} üzerinde yeni bir {{2}} var:\n"{{3}}"\n\nCevaplamak ya da okundu olarak işaretlemek için aşağıdaki butonları kullanabilirsin.',
+    yeni_etkilesim_bilgi: '📥 {{1}} üzerinde yeni bir {{2}} var:\n"{{3}}"\n\nAyrıntılar TryPost panelinde.',
+    etkilesim_bildirimi:
+        '📥 Ekibinin yönettiği {{1}} hesabına yeni bir {{2}} geldi.\n\nGelen içerik:\n"{{3}}"\n\nBu bildirimi hesabın gelen kutusunu yöneten ekipte olduğun için alıyorsun. Cevaplamak, cevabı Hermes\'e bırakmak ya da okundu olarak işaretlemek için aşağıdaki butonları kullanabilirsin.',
+    etkilesim_bildirimi_bilgi:
+        '📥 Ekibinin yönettiği {{1}} hesabına yeni bir {{2}} geldi.\n\nGelen içerik:\n"{{3}}"\n\nBu bilgilendirmeyi hesabın gelen kutusunu takip eden ekipte olduğun için alıyorsun. İnceledikten sonra okundu olarak işaretlemek için aşağıdaki butonu kullanabilirsin.',
+};
+const fixedLength = (body) => body.replace(/\{\{\d+\}\}/g, '').length;
+const LONGEST_FIXED = Math.max(...Object.values(INBOX_TEMPLATE_BODIES).map(fixedLength));
+
+/** The longest {{3}} the given templates take for an item whose {{1}} and {{2}} are `platformText` and `kindText`. */
+export function templateParamLimit(templateNames, platformText, kindText) {
+    const fixed = Math.max(0, ...templateNames.filter(Boolean).map((name) => (INBOX_TEMPLATE_BODIES[name] ? fixedLength(INBOX_TEMPLATE_BODIES[name]) : LONGEST_FIXED)));
+    return Math.min(TEMPLATE_PARAM_MAX, BODY_LIMIT - BODY_MARGIN - fixed - String(platformText).length - String(kindText).length);
+}
+
+/** Splits a text message into parts of at most `limit` characters, at a line break or space near the end when there is one. */
+export function chunkText(text, limit = TEXT_LIMIT) {
+    const parts = [];
+    let rest = String(text);
+    while (rest.length > limit) {
+        let cut = Math.max(rest.lastIndexOf('\n', limit), rest.lastIndexOf(' ', limit));
+        if (cut < limit * 0.8) cut = limit;
+        // Never between the two halves of an emoji.
+        if (cut === limit && /[\uD800-\uDBFF]/.test(rest[cut - 1])) cut -= 1;
+        parts.push(rest.slice(0, cut).trimEnd());
+        rest = rest.slice(cut).replace(/^[ \n]/, '');
+    }
+    parts.push(rest);
+    return parts;
+}
+
 // Turkish suffixes: the locative after a clock time ("01:06’da": by how the last number is said) and the genitive.
 const ONES_LOCATIVE = ['da', 'de', 'de', 'te', 'te', 'te', 'da', 'de', 'de', 'da'];
 const TENS_LOCATIVE = { 1: 'da', 2: 'de', 3: 'da', 4: 'ta', 5: 'de' };
@@ -47,6 +99,17 @@ export function replyRequestId(projectId, waMessageId) {
  * or a long draft's text), 'inbox_failed' (TryPost could not send a reply:
  * "Düzenle" / "Okundu"). The outbox row is the link from a WhatsApp message
  * (button or quote-reply) back to the item, as for approval requests.
+ *
+ * Long texts: the notification's interactive body is filled up to Meta's 1024
+ * characters (the other lines first, the text gets what is left); a cut text
+ * ends with "…" and the line "Mesajın tamamı için bu bildirime “tamamı” yaz.".
+ * The template's {{3}} ("@author: text") is cut to templateParamLimit (at most
+ * 600, so the longest configured template body stays within 1024). A quoted
+ * "tamamı" (tümü / hepsi / devamı / full) on a notification, its template or a
+ * note sends the whole text as plain text (parts of at most 4096), to repliers
+ * and read-only recipients alike; it is never a reply draft, and an open
+ * "Cevapla" session stays open. "Cevapla" shows the whole text too (its prompt
+ * is a text message).
  *
  * Who is notified (recipients) and who may reply (canReply: `inbox.repliers`,
  * by default the approvers) are separate. Others get "Okundu" only, and their
@@ -84,10 +147,16 @@ export function createInbox({ project, api, names, timeZone, platformName, decis
     const threshold = settings.digestThreshold ?? 5;
 
     const toTime = (value) => (value ? Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(value) ? value : `${String(value).replace(' ', 'T')}Z`) : NaN);
+    const flat = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
     const excerpt = (text, length) => {
-        const value = String(text ?? '').replace(/\s+/g, ' ').trim();
+        const value = flat(text);
         if (!value) return '(metin yok)';
         return value.length > length ? `${value.slice(0, length - 1)}…` : value;
+    };
+    /** The text as written (line breaks kept), cut to `length` with "…". */
+    const clip = (text, length) => {
+        const value = String(text ?? '').trim();
+        return value.length > length ? `${value.slice(0, length - 1).trimEnd()}…` : value;
     };
     const platform = (item) => platformName(item.platform) ?? item.platform ?? 'Sosyal medya';
     const kindWord = (item) => (item.kind === 'message' ? 'mesaj' : item.kind === 'comment' ? 'yorum' : 'etkileşim');
@@ -185,19 +254,35 @@ export function createInbox({ project, api, names, timeZone, platformName, decis
         { action: 'ib_read', title: 'Okundu' },
     ];
 
-    /** The notification of one item, inside the window (interactive) and outside it (template). */
+    /**
+     * The notification of one item, inside the window (interactive) and outside it (template).
+     * The interactive body is built without the text first; the text gets the room left under
+     * BODY_LIMIT, and a cut text ends with "…" and the "tamamı" hint. The template's {{3}} is cut
+     * by templateParamLimit (one line, as Meta wants its parameters; WhatsApp shows the cut).
+     */
     function itemMessage(item, replier) {
-        const lines = [`📥 *${label(item)}* — ${who(item)}: “${excerpt(item.text, 500)}”`];
-        if (item.post) lines.push(`Gönderi: “${excerpt(item.post.excerpt, 80)}”`);
-        if (item.reply_window_ends_at) lines.push(`Cevap süresi: ${when(item.reply_window_ends_at)}’e kadar`);
-        if (item.can_reply === false) lines.push('Bu etkileşime buradan cevap verilemiyor.');
-        if (item.permalink) lines.push(`🔗 ${item.permalink}`);
-        if (replier && item.can_reply !== false) lines.push('', 'Cevap yazmak için bu mesajı yanıtlayabilirsin.');
+        const head = `📥 *${label(item)}* — ${who(item)}: “`;
+        const details = [];
+        if (item.post) details.push(`Gönderi: “${excerpt(item.post.excerpt, 80)}”`);
+        if (item.reply_window_ends_at) details.push(`Cevap süresi: ${when(item.reply_window_ends_at)}’e kadar`);
+        if (item.can_reply === false) details.push('Bu etkileşime buradan cevap verilemiyor.');
+        if (item.permalink) details.push(`🔗 ${item.permalink}`);
+        const hints = replier && item.can_reply !== false ? ['Cevap yazmak için bu mesajı yanıtlayabilirsin.'] : [];
+        const body = (text, cut) => {
+            const tail = cut ? [FULL_HINT, ...hints] : hints;
+            return [`${head}${text}”`, ...details, ...(tail.length ? ['', ...tail] : [])].join('\n');
+        };
+        const room = (cut) => BODY_LIMIT - BODY_MARGIN - body('', cut).length;
+        const cut = flat(item.text).length > room(false);
+        const text = body(excerpt(item.text, Math.max(room(cut), 60)), cut);
         // Template body: {{1}} platform, {{2}} kind (yorum / mesaj), {{3}} "@author: text"
         const name = replier ? names.inbox : names.inboxReadOnly;
-        const template = name ? { name, language: names.language, params: [platform(item), kindWord(item), `${who(item)}: ${excerpt(item.text, 200)}`] } : null;
+        const author = flat(who(item));
+        const paramLimit = templateParamLimit([names.inbox, names.inboxReadOnly], platform(item), kindWord(item));
+        const param = `${author}: ${excerpt(item.text, Math.max(paramLimit - author.length - 2, 40))}`;
+        const template = name ? { name, language: names.language, params: [flat(platform(item)), kindWord(item), param] } : null;
         const buttons = replier ? notifyButtons : notifyButtons.filter((button) => button.action === 'ib_read');
-        return { message: { text: lines.join('\n'), buttons, item }, template };
+        return { message: { text, buttons, item }, template };
     }
 
     function digestMessage(items, replier) {
@@ -602,6 +687,28 @@ export function createInbox({ project, api, names, timeZone, platformName, decis
         }
     }
 
+    /**
+     * "tamamı" quoted on a notification (or its template, a draft, a note): the item's whole text as
+     * plain text, in parts of at most TEXT_LIMIT, as a reply to the quoted message. For repliers
+     * and read-only recipients alike; never a reply draft. The text is the stored snapshot (the
+     * notification row, then the social item), else TryPost's. The person just wrote, so the
+     * window is open and the reply is free.
+     */
+    async function sendFullText(echo, person, row, messageId) {
+        const key = (part) => `${project.id}:inbox-full:${messageId}:${part}`;
+        const replyTo = row.wa_message_id ?? messageId;
+        let item = row.message.item;
+        if (!String(item.text ?? '').trim()) item = echo.store.socialItem(project.id, item.id)?.item ?? item;
+        if (!String(item.text ?? '').trim()) {
+            const fetched = await fetchCurrent(item);
+            if (!fetched.gone) item = fetched.item;
+        }
+        const text = String(item.text ?? '').trim();
+        if (!text) return echo.reply(person, 'Bu etkileşimin metni artık bulunamıyor.', replyTo, project.id, row.id, key(0));
+        const parts = chunkText(`📄 Mesajın tamamı (${platform(item)}, ${who(item)}):\n“${text}”`);
+        parts.forEach((part, index) => echo.reply(person, part, replyTo, project.id, row.id, key(index)));
+    }
+
     return {
         enabled: Boolean(settings.enabled),
 
@@ -680,13 +787,13 @@ export function createInbox({ project, api, names, timeZone, platformName, decis
                 if (windowClosed(current, echo.store.now())) return offerRead(echo, person, current, '⌛ Bu etkileşimin cevap süresi dolmuş.', messageId);
                 echo.store.setSession(person.phone, row.id, 'inbox_reply');
                 const previous = previousReply(echo, item, fetched.item);
-                say(
-                    [
-                        `✍️ Cevabını yaz: ${label(current)}, ${who(current)}: “${excerpt(current.text, 80)}”`,
-                        ...(previous ? [replyNote(previous, echo.store.now())] : []),
-                        'Göndermeden önce sana göstereceğim. Vazgeçmek için "iptal" yaz.',
-                    ].join('\n'),
-                );
+                // A text message: the whole text (line breaks kept) in the room left under PROMPT_LIMIT.
+                const head = `✍️ Cevabını yaz: ${label(current)}, ${who(current)}:\n“`;
+                const rest = [...(previous ? [replyNote(previous, echo.store.now())] : []), 'Göndermeden önce sana göstereceğim. Vazgeçmek için "iptal" yaz.'];
+                const room = PROMPT_LIMIT - [`${head}”`, ...rest, FULL_HINT].join('\n').length;
+                const whole = String(current.text ?? '').trim() || '(metin yok)';
+                const cut = whole.length > room;
+                say([`${head}${clip(whole, room)}”`, ...rest, ...(cut ? [FULL_HINT] : [])].join('\n'));
                 return;
             }
             if (action === 'ib_hermes') return toHermes(echo, person, [item], messageId, progress, say);
@@ -716,9 +823,17 @@ export function createInbox({ project, api, names, timeZone, platformName, decis
             say('Tamam, cevap gönderilmedi.', true);
         },
 
-        /** A typed reply (in the "Cevapla" session, or a quote-reply to a notification or draft): shown back for confirmation. */
-        async handleText({ echo, person, row, text, messageId }) {
+        /**
+         * A typed reply (in the "Cevapla" session, or a quote-reply to a notification or draft): shown back
+         * for confirmation. A quoted "tamamı" asks for the item's whole text instead (sendFullText), for
+         * anyone who got it, and leaves an open "Cevapla" session as it was.
+         */
+        async handleText({ echo, person, row, text, messageId, quoted = false }) {
             const say = (body) => echo.reply(person, body, messageId, project.id, row.id);
+            if (quoted && FULL_TEXT.test(String(text)) && row.kind !== 'inbox_digest' && row.message.item) {
+                await sendFullText(echo, person, row, messageId);
+                return { keepSession: true };
+            }
             if (!canReply(person)) return say(NO_PERMISSION);
             if (row.kind === 'inbox_digest') {
                 return say('Bu bir özet. Tek bir etkileşime cevap vermek için "Hermes’e bırak"ı kullan ya da panelden cevapla.');

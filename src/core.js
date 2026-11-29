@@ -68,8 +68,10 @@ const CANCEL = /^\s*(iptal|vazgeç|vazgec)\s*$/i;
  * A project adapter implements:
  *   handleEvent(event)            -> Promise<void>   (calls echo.enqueue / echo.notify)
  *   handleAction(ctx)             -> Promise<void>   (a button was tapped)
- *   handleText(ctx)               -> Promise<void>   (a typed note for a session or a reply)
- *                                                    (ctx.mode: the session's mode, or 'comment' for a quote-reply)
+ *   handleText(ctx)               -> Promise<void|{keepSession}> (a typed note for a session or a reply)
+ *                                                    (ctx.mode: the session's mode, or 'comment' for a quote-reply;
+ *                                                    ctx.quoted: the person quoted the request; { keepSession: true }
+ *                                                    leaves an open session open, the text was not its note)
  *   onDeliveryFailed(ctx)         -> Promise<void>   (a request could not be delivered)
  *   periodic?(echo)               -> Promise<void>   (called on every worker pass: reminders, digests)
  *   mediaHeaders?(url)            -> object          (headers for downloading the project's media)
@@ -366,9 +368,9 @@ export function createEcho({ config, store, whatsapp, log = () => {}, fetchImpl 
         // Quoting one of our replies ("Yorumunu yaz…") means quoting the request it was about.
         if (quoted?.kind === 'reply' && quoted.message.about) quoted = store.outbox(quoted.message.about);
         if (quoted && quoted.recipient === person.phone && quoted.kind !== 'reply' && quoted.item_id && adapters.has(quoted.project)) {
-            if (session?.outbox_id === quoted.id) return { outboxId: quoted.id, project: quoted.project, mode: session.mode, usedSession: true };
+            if (session?.outbox_id === quoted.id) return { outboxId: quoted.id, project: quoted.project, mode: session.mode, usedSession: true, quoted: true };
             // An open session for another request stays: its prompt named that request, and the person may still write it.
-            return { outboxId: quoted.id, project: quoted.project, mode: 'comment', usedSession: false };
+            return { outboxId: quoted.id, project: quoted.project, mode: 'comment', usedSession: false, quoted: true };
         }
         if (session) {
             const row = store.outbox(session.outbox_id);
@@ -810,8 +812,9 @@ export function createEcho({ config, store, whatsapp, log = () => {}, fetchImpl 
                     echo.reply(person, 'Tamam, vazgeçildi.', message.id, row.project, row.id);
                     return route;
                 }
-                await adapter.handleText({ echo, person, row, mode: route.mode, text: message.text, messageId: message.id, progress });
-                return route;
+                const handled = await adapter.handleText({ echo, person, row, mode: route.mode, text: message.text, messageId: message.id, progress, quoted: Boolean(route.quoted) });
+                // The text was not the session's note (an inbox "tamamı"): the session stays open.
+                return handled?.keepSession ? { ...route, usedSession: false } : route;
             }
 
             if (assistant) {

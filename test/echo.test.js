@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,7 +11,7 @@ import { addressName, createAssistant, userNote, withUserNote } from '../src/ass
 import { createEcho } from '../src/core.js';
 import { createStore, openDatabase } from '../src/db.js';
 import { createTryPostProject, fingerprint, sameVersion, versionTag } from '../src/projects/trypost.js';
-import { replyRequestId } from '../src/projects/trypost-inbox.js';
+import { INBOX_TEMPLATE_BODIES, chunkText, replyRequestId, templateParamLimit } from '../src/projects/trypost-inbox.js';
 import { createHttpServer } from '../src/server.js';
 import { WhatsAppError, createWhatsAppClient, parseWebhook, toPayload, verifySignature } from '../src/whatsapp.js';
 
@@ -3075,5 +3075,157 @@ describe('social inbox: "Hermes’e bırak" tells Hermes who asked', () => {
         const forwarded = hermes.messages().find((message) => message.id === 'tap-h.inbox');
         assert.match(forwarded.text.body, /^\[Echo · Gelen kutusu\] /);
         assert.match(forwarded.text.body, /inbox_item_id: i1\n\n\[TryPost kullanıcı: 0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b\]$/);
+    });
+});
+
+describe('social inbox: long texts', () => {
+    const V2 = { language: 'tr', approval: 'onay_bekliyor', feedback: 'gorus_istegi', inbox: 'etkilesim_bildirimi', inboxReadOnly: 'etkilesim_bildirimi_bilgi' };
+    // Words with line breaks and runs of spaces, about 9000 characters.
+    const longText = Array.from({ length: 1500 }, (_, i) => (i % 40 === 39 ? `söz${i}\n\n` : `söz${i}    `)).join('').trim();
+    const paramsOf = (message) => message.template.components.find((component) => component.type === 'body').parameters.map((param) => param.text);
+    const render = (name, params) => INBOX_TEMPLATE_BODIES[name].replace(/\{\{(\d)\}\}/g, (_, n) => params[n - 1]);
+    // ~15 300 characters: four text messages.
+    const PARTS = 4;
+    const squash = (text) => text.replace(/\s+/g, '');
+
+    it('keeps the template bodies in step with create-templates.sh', () => {
+        const script = readFileSync(new URL('../deploy/oracle/create-templates.sh', import.meta.url), 'utf8');
+        for (const [name, body] of Object.entries(INBOX_TEMPLATE_BODIES)) {
+            const match = script.match(new RegExp(`create ${name} \\$'((?:[^'\\\\]|\\\\.)*)'`));
+            assert.ok(match, name);
+            assert.equal(match[1].replace(/\\(.)/g, (_, c) => (c === 'n' ? '\n' : c)), body, name);
+        }
+    });
+
+    for (const templates of [V2, { language: 'tr', approval: 'onay_bekliyor', feedback: 'gorus_istegi' }]) {
+        it(`cuts a long text in the template parameter to about 600 characters (${templates.inbox ?? 'yeni_etkilesim'})`, async () => {
+            const t = setup({ projectExtra: { templates } });
+            await receiveItem(t, inboxItem({ text: longText, author: { name: 'Ali Veli', handle: 'ali' } }));
+            for (const phone of [PHONES.ayse, PHONES.mehmet]) {
+                const message = t.whatsapp.last(phone);
+                assert.equal(message.type, 'template');
+                const params = paramsOf(message);
+                assert.ok(params[2].length <= 600 && params[2].length > 500, `${params[2].length}`);
+                assert.match(params[2], /^@ali: söz0 söz1 .*…$/);
+                for (const param of params) assert.doesNotMatch(param, /\n| {4}/);
+                assert.ok(render(message.template.name, params).length <= 1024);
+            }
+        });
+    }
+
+    it('computes the parameter limit from the longest configured template', () => {
+        assert.equal(templateParamLimit(['etkilesim_bildirimi', 'etkilesim_bildirimi_bilgi'], 'Instagram', 'yorum'), 600);
+        assert.ok(templateParamLimit(['etkilesim_bildirimi'], 'x'.repeat(200), 'yorum') < 600);
+        const limit = templateParamLimit(['etkilesim_bildirimi_bilgi'], 'x'.repeat(200), 'yorum');
+        assert.ok(render('etkilesim_bildirimi_bilgi', ['x'.repeat(200), 'yorum', 'y'.repeat(limit)]).length <= 1024);
+        // An unknown template counts as the longest known one.
+        assert.equal(templateParamLimit(['baska'], 'x'.repeat(200), 'yorum'), templateParamLimit(['etkilesim_bildirimi'], 'x'.repeat(200), 'yorum'));
+    });
+
+    it('fills the interactive body up to 1024 with every line, and hints at "tamamı" only when cut', async () => {
+        const t = setup();
+        await t.user.hello(PHONES.yasir);
+        await t.user.hello(PHONES.mehmet);
+        await receiveItem(t, inboxItem({ text: longText, reply_window_ends_at: '2026-11-18T12:00:00Z' }));
+        for (const phone of [PHONES.yasir, PHONES.mehmet]) {
+            const message = t.whatsapp.last(phone);
+            assert.equal(message.type, 'interactive');
+            const body = bodyOf(message);
+            assert.ok(body.length <= 1024 && body.length > 900, `${body.length}`);
+            assert.match(body, /^📥 \*Instagram yorumu\* — @ali: “söz0 söz1 .*…”\n/);
+            assert.match(body, /\nGönderi: “Yapay zeka atölyemiz/);
+            assert.match(body, /\nCevap süresi: /);
+            assert.match(body, /\n🔗 https:\/\/instagram\.com\/p\/abc/);
+            assert.match(body, /\nMesajın tamamı için bu bildirime “tamamı” yaz\./);
+            assert.equal(/Cevap yazmak için bu mesajı yanıtlayabilirsin/.test(body), phone === PHONES.yasir);
+        }
+
+        await receiveItem(t, inboxItem({ id: 'i2', text: 'Kısa soru' }));
+        const short = bodyOf(t.whatsapp.last(PHONES.yasir));
+        assert.match(short, /“Kısa soru”/);
+        assert.doesNotMatch(short, /tamamı/);
+    });
+
+    it('sends the whole text, in parts, to a read-only recipient who quotes "tamamı" on the template', async () => {
+        const t = setup();
+        await receiveItem(t, inboxItem({ text: longText }));
+        const notification = t.whatsapp.last(PHONES.mehmet);
+        assert.equal(notification.type, 'template');
+        const before = t.whatsapp.to(PHONES.mehmet).length;
+        await t.user.say(PHONES.mehmet, ' Tamamı ', notification.id);
+        const parts = t.whatsapp.to(PHONES.mehmet).slice(before);
+        assert.equal(parts.length, PARTS);
+        for (const part of parts) {
+            assert.equal(part.type, 'text');
+            assert.ok(part.text.body.length <= 4096);
+            assert.equal(part.context.message_id, notification.id);
+        }
+        assert.match(parts[0].text.body, /^📄 Mesajın tamamı \(Instagram, @ali\):\n“söz0 {4}söz1/);
+        assert.match(parts.at(-1).text.body, /”$/);
+        const joined = parts.map((part) => part.text.body).join(' ');
+        assert.ok(squash(joined).includes(squash(longText)));
+        assert.doesNotMatch(joined, /yetkin yok/);
+        assert.equal(t.store.session(PHONES.mehmet), null);
+
+        // Short text: one message, the text as written.
+        await receiveItem(t, inboxItem({ id: 'i2', text: 'Kısa\nsoru' }));
+        await t.user.say(PHONES.mehmet, 'hepsi', t.whatsapp.last(PHONES.mehmet).id);
+        assert.equal(t.whatsapp.last(PHONES.mehmet).text.body, '📄 Mesajın tamamı (Instagram, @ali):\n“Kısa\nsoru”');
+        // Any other text from a read-only recipient is still refused.
+        await t.user.say(PHONES.mehmet, 'tamam', notification.id);
+        assert.match(t.whatsapp.last(PHONES.mehmet).text.body, /cevap verme yetkin yok/);
+    });
+
+    it('never takes a quoted "tamamı" from a replier as a reply draft, and keeps the "Cevapla" session', async () => {
+        const t = setup();
+        await t.user.hello(PHONES.yasir);
+        await receiveItem(t, inboxItem({ text: longText }));
+        const notification = t.whatsapp.last(PHONES.yasir);
+        const confirms = () => t.whatsapp.to(PHONES.yasir).filter((m) => /Şu cevabı göndereyim mi/.test(bodyOf(m)));
+
+        await t.user.say(PHONES.yasir, 'tamamı', notification.id);
+        assert.equal(confirms().length, 0);
+        assert.match(t.whatsapp.to(PHONES.yasir).at(-PARTS).text.body, /^📄 Mesajın tamamı/);
+
+        await t.user.tap(PHONES.yasir, idsOf(notification)[0]); // Cevapla
+        const session = t.store.session(PHONES.yasir);
+        assert.equal(session.mode, 'inbox_reply');
+        await t.user.say(PHONES.yasir, 'DEVAMI', notification.id);
+        assert.equal(confirms().length, 0);
+        assert.match(t.whatsapp.to(PHONES.yasir).at(-PARTS).text.body, /^📄 Mesajın tamamı/);
+        assert.deepEqual(t.store.session(PHONES.yasir), session);
+        assert.equal(t.trypost.replies.length, 0);
+
+        // The session still takes the reply.
+        await t.user.say(PHONES.yasir, 'Teşekkürler!');
+        assert.match(bodyOf(confirms().at(-1)), /\n\nTeşekkürler!$/);
+        // "tamam" is a reply, not a request for the text.
+        await t.user.say(PHONES.yasir, 'tamam', notification.id);
+        assert.match(bodyOf(confirms().at(-1)), /\n\ntamam$/);
+    });
+
+    it('shows the whole text on "Cevapla"', async () => {
+        const t = setup();
+        await t.user.hello(PHONES.yasir);
+        const text = `${'Merhaba, uzun bir soru. '.repeat(80).trim()}\nİkinci satır.`;
+        await receiveItem(t, inboxItem({ text }));
+        await t.user.tap(PHONES.yasir, idsOf(t.whatsapp.last(PHONES.yasir))[0]);
+        const prompt = t.whatsapp.last(PHONES.yasir);
+        assert.equal(prompt.type, 'text');
+        assert.ok(prompt.text.body.startsWith(`✍️ Cevabını yaz: Instagram yorumu, @ali:\n“${text}”\n`));
+        assert.doesNotMatch(prompt.text.body, /tamamı/);
+
+        await receiveItem(t, inboxItem({ id: 'i2', text: longText }));
+        await t.user.tap(PHONES.yasir, idsOf(t.whatsapp.last(PHONES.yasir))[0]);
+        const long = t.whatsapp.last(PHONES.yasir).text.body;
+        assert.ok(long.length <= 4096 && long.length > 3900, `${long.length}`);
+        assert.match(long, /…”\n/);
+        assert.match(long, /Vazgeçmek için "iptal" yaz\.\nMesajın tamamı için bu bildirime “tamamı” yaz\.$/);
+    });
+
+    it('splits text at spaces and line breaks, never inside an emoji', () => {
+        const parts = chunkText('a'.repeat(4095) + '😀' + 'b'.repeat(10));
+        assert.deepEqual(parts.map((part) => part.length), [4095, 12]);
+        assert.deepEqual(chunkText('kısa'), ['kısa']);
     });
 });

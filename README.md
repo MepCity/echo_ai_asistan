@@ -116,6 +116,20 @@ Hermes'e bırak · Okundu**.
   cannot be reached. In TryPost (Settings > Webhooks) Echo's webhook must
   subscribe to `inbox.reply_sent` as well as `inbox.item_received`.
 - **Okundu** → `POST /api/inbox/items/{id}/read`.
+- Long texts: the interactive notification fills its body up to Meta's 1024
+  characters (post excerpt, reply window, link and hints first, the text gets
+  the rest); the template's `{{3}}` ("@author: text", one line) is cut to at
+  most 600 characters, less if the longest configured inbox template body
+  (`INBOX_TEMPLATE_BODIES`, kept in step with `create-templates.sh`) would pass
+  1024. A cut text ends with "…", and the interactive body adds "Mesajın
+  tamamı için bu bildirime “tamamı” yaz.".
+- **tamamı**: quoting a notification (or its template) with `tamamı`, `tümü`,
+  `hepsi`, `devamı` or `full` sends "📄 Mesajın tamamı (Instagram, @ali):
+  “…”" as plain text in parts of at most 4096 characters, as a reply to the
+  notification. It works for read-only recipients too, is never taken as a
+  reply draft, and leaves an open "Cevapla" session open. The text comes from
+  the stored notification, else TryPost. **Cevapla** also shows the whole text
+  (up to ~4000 characters, else cut with the same hint).
 
 ## Contract with TryPost
 
