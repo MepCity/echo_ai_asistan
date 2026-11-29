@@ -70,7 +70,7 @@ const CANCEL = /^\s*(iptal|vazgeç|vazgec)\s*$/i;
  *
  * A project adapter implements:
  *   handleEvent(event)            -> Promise<void>   (calls echo.enqueue / echo.notify)
- *   handleAction(ctx)             -> Promise<void>   (a button was tapped)
+ *   handleAction(ctx)             -> Promise<void>   (a button was tapped; ctx.fromTemplate: on a template)
  *   handleText(ctx)               -> Promise<void|{keepSession}> (a typed note for a session or a reply)
  *                                                    (ctx.mode: the session's mode, or 'comment' for a quote-reply;
  *                                                    ctx.quoted: the person quoted the request; { keepSession: true }
@@ -91,6 +91,10 @@ const CANCEL = /^\s*(iptal|vazgeç|vazgec)\s*$/i;
  * (without counting a try) while that one is not out yet, goes as a reply to
  * it once it is (unless `replyTo` says otherwise), and is skipped when that
  * one was never sent.
+ *
+ * `template.buttons` ({ action, title }, like message.buttons) are the buttons
+ * sent with the template instead of the message's: an approved template's
+ * buttons are fixed, while the interactive message may offer more.
  *
  * handleAction / handleText throw when they could not finish. An error with
  * `retryable = true` (the project is down, 5xx, 429) keeps the inbound message
@@ -467,12 +471,14 @@ export function createEcho({ config, store, whatsapp, log = () => {}, fetchImpl 
         }
         const media = await resolveMedia(row, mode);
         const templateMedia = template?.header ? media : null;
-        if (template && !windowOpen) return whatsapp.send(toTemplatePayload(row.recipient, template, message.buttons, templateMedia));
+        // An approved template's buttons are fixed: `template.buttons` (same shape as message.buttons) replaces the message's.
+        const templateButtons = template?.buttons ? template.buttons.map((button) => ({ id: `${button.action}:${row.id}`, title: button.title })) : message.buttons;
+        if (template && !windowOpen) return whatsapp.send(toTemplatePayload(row.recipient, template, templateButtons, templateMedia));
         try {
             return await whatsapp.send(toPayload(row.recipient, message, media));
         } catch (error) {
             if (error.code !== OUTSIDE_WINDOW || !template) throw error;
-            return whatsapp.send(toTemplatePayload(row.recipient, template, message.buttons, templateMedia));
+            return whatsapp.send(toTemplatePayload(row.recipient, template, templateButtons, templateMedia));
         }
     }
 
@@ -818,7 +824,8 @@ export function createEcho({ config, store, whatsapp, log = () => {}, fetchImpl 
             const route = { outboxId: row.id, project: row.project, usedSession: false };
             if (!adapter) return route;
             store.setRoute(message.id, { ...route, progress });
-            await adapter.handleAction({ echo, person, row, action, messageId: message.id, progress });
+            // A template's quick-reply button comes as type "button", an interactive one as "interactive".
+            await adapter.handleAction({ echo, person, row, action, messageId: message.id, progress, fromTemplate: message.type === 'button' });
             return route;
         }
 

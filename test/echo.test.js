@@ -313,6 +313,10 @@ function setup(extra = {}) {
         async tap(phone, buttonId, id = `in.${inbound++}`) {
             await t.echo.handleWebhook({ messages: [{ id, from: phone, type: 'interactive', buttonId }], statuses: [] });
         },
+        /** A template's quick-reply button (Meta sends it as type "button"). */
+        async tapTemplate(phone, buttonId, id = `in.${inbound++}`) {
+            await t.echo.handleWebhook({ messages: [{ id, from: phone, type: 'button', buttonId }], statuses: [] });
+        },
         async say(phone, text, contextId = null, id = `in.${inbound++}`) {
             await t.echo.handleWebhook({ messages: [{ id, from: phone, type: 'text', text, contextId }], statuses: [] });
         },
@@ -3223,6 +3227,42 @@ describe('social inbox: long texts', () => {
         assert.match(long, /Vazgeçmek için "iptal" yaz\.\nMesajın tamamı için bu bildirime “tamamı” yaz\.$/);
     });
 
+    it('keeps the parts in order when the first one is retried, and sends the photo after the last', async () => {
+        const t = setup();
+        const IMG = 'https://trypost.test/inbox-media/i1/0?expires=1800000000&signature=a1';
+        await receiveItem(t, inboxItem({ text: longText, media: [{ type: 'image', url: IMG, width: 10, height: 10, hosted: true }] }));
+        const notification = t.whatsapp.last(PHONES.mehmet);
+        assert.equal(notification.type, 'template');
+        const before = t.whatsapp.to(PHONES.mehmet).length;
+        t.whatsapp.failNext(new WhatsAppError('rate limited', { status: 429, retryable: true }));
+        await t.user.say(PHONES.mehmet, 'tamamı', notification.id);
+        // The first part waits for its retry: nothing after it goes first.
+        assert.equal(t.whatsapp.to(PHONES.mehmet).length, before);
+
+        await later(t, 31_000);
+        const sent = t.whatsapp.to(PHONES.mehmet).slice(before);
+        assert.deepEqual(sent.map((message) => message.type), [...Array(PARTS).fill('text'), 'image']);
+        assert.match(sent[0].text.body, /^📄 Mesajın tamamı/);
+        assert.match(sent[PARTS - 1].text.body, /”$/);
+        assert.ok(squash(sent.slice(0, PARTS).map((part) => part.text.body).join(' ')).includes(squash(longText)));
+        assert.equal(sent[PARTS].image.link, IMG);
+        for (const message of sent) assert.equal(message.context.message_id, notification.id);
+    });
+
+    it('drops the later parts and the photos when an earlier part fails for good', async () => {
+        const t = setup();
+        const IMG = 'https://trypost.test/inbox-media/i1/0?expires=1800000000&signature=a1';
+        await receiveItem(t, inboxItem({ text: longText, media: [{ type: 'image', url: IMG, width: 10, height: 10, hosted: true }] }));
+        const notification = t.whatsapp.last(PHONES.mehmet);
+        const before = t.whatsapp.to(PHONES.mehmet).length;
+        t.whatsapp.failNext(new WhatsAppError('bad request', { code: 100, status: 400 }));
+        await t.user.say(PHONES.mehmet, 'tamamı', notification.id);
+        await later(t, 31_000);
+        assert.equal(t.whatsapp.to(PHONES.mehmet).length, before);
+        const rows = t.db.prepare(`SELECT status FROM outbox WHERE dedupe_key LIKE '%inbox-full%' ORDER BY id`).all();
+        assert.deepEqual(rows.map((row) => row.status), ['failed', ...Array(PARTS - 1).fill('skipped'), 'skipped']);
+    });
+
     it('splits text at spaces and line breaks, never inside an emoji', () => {
         const parts = chunkText('a'.repeat(4095) + '😀' + 'b'.repeat(10));
         assert.deepEqual(parts.map((part) => part.length), [4095, 12]);
@@ -3372,5 +3412,88 @@ describe('social inbox: photos', () => {
         } finally {
             await hermes.close();
         }
+    });
+});
+
+describe('social inbox: "Tamamını gör"', () => {
+    const longText = 'Uzun bir soru, ayrıntılarıyla. '.repeat(160).trim();
+    const IMG = 'https://trypost.test/inbox-media/i1/0?expires=1800000000&signature=a1';
+    const HINT = 'Mesajın tamamını görmek istersen bu bildirime “tamamı” yaz.';
+    const hints = (t, phone) => t.whatsapp.to(phone).filter((message) => message.text?.body === HINT);
+    const actions = (message) => idsOf(message).map((id) => id.split(':')[0]);
+    const titles = (message) => message.interactive.action.buttons.map((button) => button.reply.title);
+
+    it('gives a read-only recipient "Tamamını gör" in the window when the text was cut or there is a photo, repliers their three buttons', async () => {
+        const t = setup();
+        for (const phone of Object.values(PHONES)) await t.user.hello(phone);
+        await receiveItem(t, inboxItem({ text: longText }));
+        const cut = t.whatsapp.last(PHONES.mehmet);
+        assert.equal(cut.type, 'interactive');
+        assert.deepEqual(actions(cut), ['ib_read', 'ib_full']);
+        assert.deepEqual(titles(cut), ['Okundu', 'Tamamını gör']);
+        for (const phone of [PHONES.yasir, PHONES.ayse]) {
+            assert.deepEqual(actions(t.whatsapp.last(phone)), ['ib_reply', 'ib_hermes', 'ib_read']);
+            assert.deepEqual(titles(t.whatsapp.last(phone)), ['Cevapla', 'Hermes’e bırak', 'Okundu']);
+        }
+
+        await receiveItem(t, inboxItem({ id: 'i2', text: 'Kısa soru' }));
+        assert.deepEqual(actions(t.whatsapp.last(PHONES.mehmet)), ['ib_read']);
+        assert.deepEqual(actions(t.whatsapp.last(PHONES.yasir)), ['ib_reply', 'ib_hermes', 'ib_read']);
+
+        await receiveItem(t, inboxItem({ id: 'i3', text: 'Bakar mısın', media: [{ type: 'image', url: IMG, width: 10, height: 10, hosted: true }] }));
+        assert.deepEqual(actions(t.whatsapp.to(PHONES.mehmet).at(-2)), ['ib_read', 'ib_full']);
+    });
+
+    it('keeps the approved templates’ buttons as they are', async () => {
+        const t = setup();
+        await receiveItem(t, inboxItem({ text: longText }));
+        const template = t.whatsapp.last(PHONES.mehmet);
+        assert.equal(template.type, 'template');
+        assert.deepEqual(actions(template), ['ib_read']);
+        assert.deepEqual(actions(t.whatsapp.last(PHONES.ayse)), ['ib_reply', 'ib_hermes', 'ib_read']);
+    });
+
+    it('sends the whole text and the photos on "Tamamını gör", and leaves the item unread', async () => {
+        const t = setup();
+        await t.user.hello(PHONES.mehmet);
+        await receiveItem(t, inboxItem({ text: longText, media: [{ type: 'image', url: IMG, width: 10, height: 10, hosted: true }] }));
+        const notification = t.whatsapp.to(PHONES.mehmet).at(-2);
+        const full = idsOf(notification)[1];
+        assert.match(full, /^ib_full:/);
+        const before = t.whatsapp.to(PHONES.mehmet).length;
+        await t.user.tap(PHONES.mehmet, full);
+        const sent = t.whatsapp.to(PHONES.mehmet).slice(before);
+        assert.deepEqual(sent.map((message) => message.type), ['text', 'text', 'image']);
+        assert.match(sent[0].text.body, /^📄 Mesajın tamamı \(Instagram, @ali\):\n“Uzun bir soru/);
+        assert.equal(sent[2].image.link, IMG);
+        for (const message of sent) assert.equal(message.context.message_id, notification.id);
+        assert.deepEqual(t.trypost.reads, []);
+        assert.doesNotMatch(sent.map(bodyOf).join('\n'), /yetkin yok|Okundu/);
+    });
+
+    it('marks a cut template read on "Okundu" and hints at "tamamı" once', async () => {
+        const t = setup();
+        await receiveItem(t, inboxItem({ text: longText }));
+        const template = t.whatsapp.last(PHONES.mehmet);
+        const [read] = idsOf(template);
+        await t.user.tapTemplate(PHONES.mehmet, read);
+        assert.deepEqual(t.trypost.reads, ['i1']);
+        const [ack, hint] = t.whatsapp.to(PHONES.mehmet).slice(-2);
+        assert.equal(ack.text.body, '✓ Okundu olarak işaretlendi.');
+        assert.equal(hint.text.body, HINT);
+        assert.equal(hint.context.message_id, template.id);
+
+        await t.user.tapTemplate(PHONES.mehmet, read);
+        assert.equal(hints(t, PHONES.mehmet).length, 1);
+
+        // A short text without photos: no hint. A press inside the window (interactive): none either.
+        await receiveItem(t, inboxItem({ id: 'i2', text: 'Kısa soru' }));
+        await t.user.tapTemplate(PHONES.mehmet, idsOf(t.whatsapp.last(PHONES.mehmet))[0]);
+        await receiveItem(t, inboxItem({ id: 'i3', text: longText }));
+        await t.user.tap(PHONES.mehmet, idsOf(t.whatsapp.last(PHONES.mehmet))[0]);
+        assert.equal(hints(t, PHONES.mehmet).length, 1);
+        // A replier's template "Okundu": no hint (Cevapla shows the text).
+        await t.user.tapTemplate(PHONES.ayse, idsOf(t.whatsapp.to(PHONES.ayse).find((m) => m.type === 'template'))[2]);
+        assert.equal(hints(t, PHONES.ayse).length, 0);
     });
 });

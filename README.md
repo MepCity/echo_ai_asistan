@@ -71,7 +71,8 @@ Hermes'e bırak · Okundu**.
   **Hermes'e bırak · Hepsi okundu**. `quietHours` holds everything until it ends.
 - Who may reply is separate from who is notified: `inbox.repliers` (person
   ids; default: members with the `approver` role, who may publish). Others get
-  "Okundu" only (templates `yeni_etkilesim_bilgi` / `etkilesim_ozeti_bilgi`),
+  "Okundu" only (templates `yeni_etkilesim_bilgi` / `etkilesim_ozeti_bilgi`;
+  inside the window also "Tamamını gör", see below),
   and Echo refuses their reply buttons and typed replies on every press ("Bu
   etkileşime cevap verme yetkin yok"). "Hermes'e bırak" is a replier button too,
   since Hermes replies with the same TryPost token.
@@ -129,8 +130,22 @@ Hermes'e bırak · Okundu**.
   “…”" as plain text in parts of at most 4096 characters, as a reply to the
   notification. It works for read-only recipients too, is never taken as a
   reply draft, and leaves an open "Cevapla" session open. The text comes from
-  the stored notification, else TryPost. **Cevapla** also shows the whole text
-  (up to ~4000 characters, else cut with the same hint).
+  the stored notification, else TryPost. The parts are chained with
+  `message.after`: each waits until the one before it is sent (a retried part is
+  never overtaken), a part that failed for good drops the rest, and the photos
+  come after the last part. **Cevapla** also shows the whole text (up to ~4000
+  characters, else cut with the same hint).
+- **Tamamını gör**: WhatsApp allows at most 3 reply buttons, so repliers keep
+  Cevapla · Hermes'e bırak · Okundu. A read-only recipient's interactive
+  notification whose text was cut or that has a photo gets **Okundu · Tamamını
+  gör** (`ib_full`, allowed for read-only people): it sends what "tamamı" sends
+  (the text in ordered parts, then the photos) and does not mark the item read.
+  The approved templates' buttons are fixed (`template.buttons` keeps the
+  read-only template at "Okundu"); when a read-only recipient presses that
+  "Okundu" on a template whose `{{3}}` was cut or whose item has a photo, the
+  item is marked read and they are told once per item: "Mesajın tamamını görmek
+  istersen bu bildirime “tamamı” yaz." (the press opened their window, so it is
+  free).
 - **Photos**: `media` entries with `type: "image"` (TryPost's temporary signed
   URLs, at most 4) follow the interactive notification as WhatsApp image
   messages, each a reply to it ("📷 @ali gönderdi (1/2)"), once the

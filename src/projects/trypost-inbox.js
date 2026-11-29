@@ -24,6 +24,8 @@ const PROMPT_LIMIT = TEXT_LIMIT - 96;
 const FULL_HINT = 'Mesajın tamamı için bu bildirime “tamamı” yaz.';
 // The hint of an item with a photo (a template cannot carry it; "tamamı" or "Cevapla" sends it).
 const MEDIA_HINT = 'Görseli ve mesajın tamamını görmek için bu bildirime “tamamı” yaz.';
+// Told once to a read-only recipient who pressed "Okundu" on a template whose text was cut or that has a photo.
+const TEMPLATE_FULL_HINT = 'Mesajın tamamını görmek istersen bu bildirime “tamamı” yaz.';
 // TryPost's text for a DM photo: the photo may still be on its way when the webhook comes.
 const IMAGE_LABEL = '🖼️ Görsel gönderdi';
 // TryPost stores at most 4 images per item; Echo never sends more.
@@ -115,7 +117,20 @@ export function replyRequestId(projectId, waMessageId) {
  * note sends the whole text as plain text (parts of at most 4096), to repliers
  * and read-only recipients alike; it is never a reply draft, and an open
  * "Cevapla" session stays open. "Cevapla" shows the whole text too (its prompt
- * is a text message).
+ * is a text message). The parts are chained with `message.after`: each waits
+ * for the one before it (a retried part is never overtaken), a part that
+ * failed for good drops the rest, and the photos come after the last part.
+ *
+ * "Tamamını gör": reply buttons are capped at 3, so repliers keep Cevapla /
+ * Hermes'e bırak / Okundu (Cevapla shows the whole text). A read-only
+ * recipient's in-window notification whose text was cut or that has a photo
+ * gets "Okundu" and "Tamamını gör" (ib_full), which does what a quoted
+ * "tamamı" does and does not mark the item read. The approved templates' buttons
+ * are fixed (template.buttons keeps the read-only template at "Okundu"): when a
+ * read-only recipient presses that "Okundu" on a template whose {{3}} was cut or
+ * whose item has a photo, the item is marked read and they are told once (per
+ * item and person) "Mesajın tamamını görmek istersen bu bildirime “tamamı”
+ * yaz."; the press opened their window, so it is free.
  *
  * Photos: TryPost's item carries `media` (images as signed URLs). Inside the window each image
  * follows its notification as a WhatsApp image message, a reply to it ("📷 @ali gönderdi",
@@ -126,8 +141,9 @@ export function replyRequestId(projectId, waMessageId) {
  * "Hermes’e bırak" lists them as "Görsel: <url>" lines.
  *
  * Who is notified (recipients) and who may reply (canReply: `inbox.repliers`,
- * by default the approvers) are separate. Others get "Okundu" only, and their
- * presses and typed replies are refused on the server side.
+ * by default the approvers) are separate. Others get "Okundu" only (and
+ * "Tamamını gör", see above), and their reply presses and typed replies are
+ * refused on the server side.
  *
  * Only a reply TryPost reports as `sent` is told as sent. `sending`/`pending`
  * keeps the decision open and is re-checked on the worker's passes by
@@ -304,6 +320,7 @@ export function createInbox({ project, api, names, timeZone, platformName, decis
         { action: 'ib_hermes', title: 'Hermes’e bırak' },
         { action: 'ib_read', title: 'Okundu' },
     ];
+    const fullButton = { action: 'ib_full', title: 'Tamamını gör' };
 
     /**
      * The notification of one item, inside the window (interactive) and outside it (template).
@@ -332,9 +349,21 @@ export function createInbox({ project, api, names, timeZone, platformName, decis
         const author = flat(who(item));
         const paramLimit = templateParamLimit([names.inbox, names.inboxReadOnly], platform(item), kindWord(item));
         const param = `${author}: ${excerpt(item.text, Math.max(paramLimit - author.length - 2, 40))}`;
-        const template = name ? { name, language: names.language, params: [flat(platform(item)), kindWord(item), param] } : null;
-        const buttons = replier ? notifyButtons : notifyButtons.filter((button) => button.action === 'ib_read');
-        return { message: { text, buttons, item }, template };
+        const readButtons = notifyButtons.filter((button) => button.action === 'ib_read');
+        // Read-only: "Tamamını gör" when the interactive text was cut or there is a photo; the template keeps its one button.
+        const offerFull = !replier && (cut || photo);
+        const buttons = replier ? notifyButtons : offerFull ? [...readButtons, fullButton] : readButtons;
+        const template = name
+            ? {
+                  name,
+                  language: names.language,
+                  params: [flat(platform(item)), kindWord(item), param],
+                  ...(offerFull ? { buttons: readButtons } : {}),
+              }
+            : null;
+        // Whether the template's {{3}} was cut or the item has a photo (a template press of "Okundu" then hints at "tamamı").
+        const templateMore = photo || flat(item.text).length > Math.max(paramLimit - author.length - 2, 40);
+        return { message: { text, buttons, item, ...(templateMore ? { templateMore: true } : {}) }, template };
     }
 
     function digestMessage(items, replier) {
@@ -746,7 +775,8 @@ export function createInbox({ project, api, names, timeZone, platformName, decis
 
     /**
      * "tamamı" quoted on a notification (or its template, a draft, a note): the item's whole text as
-     * plain text, in parts of at most TEXT_LIMIT, as a reply to the quoted message. For repliers
+     * plain text, in parts of at most TEXT_LIMIT, as a reply to the quoted message, each part after
+     * the one before it and the photos after the last (`message.after`). Also "Tamamını gör". For repliers
      * and read-only recipients alike; never a reply draft. The text is the stored snapshot (the
      * notification row, then the social item), else TryPost's. The person just wrote, so the
      * window is open and the reply is free.
@@ -767,9 +797,20 @@ export function createInbox({ project, api, names, timeZone, platformName, decis
         const text = String(item.text ?? '').trim();
         if (!text) return echo.reply(person, 'Bu etkileşimin metni artık bulunamıyor.', replyTo, project.id, row.id, key(0));
         const parts = chunkText(`📄 Mesajın tamamı (${platform(item)}, ${who(item)}):\n“${text}”`);
-        parts.forEach((part, index) => echo.reply(person, part, replyTo, project.id, row.id, key(index)));
+        // Chained: each part follows the one before it (a dedupe hit, on a retry, finds the stored one).
+        let previous = null;
+        for (const [index, part] of parts.entries()) {
+            const id = echo.enqueue({
+                project: project.id,
+                kind: 'reply',
+                person,
+                message: { text: part, replyTo, about: row.id, ...(previous ? { after: previous } : {}) },
+                dedupeKey: key(index),
+            });
+            previous = id ?? echo.store.outboxByDedupe(key(index))?.id ?? previous;
+        }
         const images = imagesOf(current).length ? imagesOf(current) : imagesOf(item);
-        queueImages(echo, person, current ?? item, images, { replyTo, key: key('image') });
+        queueImages(echo, person, current ?? item, images, { after: previous, replyTo, key: key('image') });
     }
 
     return {
@@ -827,11 +868,11 @@ export function createInbox({ project, api, names, timeZone, platformName, decis
             });
         },
 
-        async handleAction({ echo, person, row, action, messageId, progress = {} }) {
+        async handleAction({ echo, person, row, action, messageId, progress = {}, fromTemplate = false }) {
             const say = (text, final = false) => echo.reply(person, text, messageId, project.id, row.id, final ? `${project.id}:answer:${messageId}` : null);
             const item = row.message.item;
             const valid = {
-                inbox: ['ib_reply', 'ib_hermes', 'ib_read'],
+                inbox: ['ib_reply', 'ib_hermes', 'ib_read', 'ib_full'],
                 inbox_note: ['ib_read'],
                 inbox_confirm: ['ib_send', 'ib_edit', 'ib_cancel'],
                 inbox_digest: ['ib_all_hermes', 'ib_all_read'],
@@ -867,9 +908,22 @@ export function createInbox({ project, api, names, timeZone, platformName, decis
             }
             if (action === 'ib_hermes') return toHermes(echo, person, [item], messageId, progress, say);
             if (action === 'ib_all_hermes') return toHermes(echo, person, row.message.items ?? [], messageId, progress, say);
+            // "Tamamını gör": what a quoted "tamamı" does; the item stays unread.
+            if (action === 'ib_full') return sendFullText(echo, person, row, messageId);
             if (action === 'ib_read') {
                 await markRead([item], progress);
-                return say('✓ Okundu olarak işaretlendi.', true);
+                const ack = say('✓ Okundu olarak işaretlendi.', true) ?? echo.store.outboxByDedupe(`${project.id}:answer:${messageId}`)?.id;
+                // A read-only template has no "Tamamını gör": say once how to get the rest (the press opened the window).
+                if (fromTemplate && row.kind === 'inbox' && row.message.templateMore && !canReply(person)) {
+                    echo.enqueue({
+                        project: project.id,
+                        kind: 'reply',
+                        person,
+                        message: { text: TEMPLATE_FULL_HINT, replyTo: row.wa_message_id ?? messageId, about: row.id, ...(ack ? { after: ack } : {}) },
+                        dedupeKey: `${project.id}:inbox-full-hint:${item.id}:${person.id}`,
+                    });
+                }
+                return;
             }
             if (action === 'ib_all_read') {
                 await markRead(row.message.items ?? [], progress);

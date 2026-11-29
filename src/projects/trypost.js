@@ -674,10 +674,10 @@ export function createTryPostProject(project, { fetchImpl = globalThis.fetch, ti
             }
         },
 
-        async handleAction({ echo, person, row, action, messageId, progress = {} }) {
+        async handleAction({ echo, person, row, action, messageId, progress = {}, fromTemplate = false }) {
             const member = memberByPhone(person.phone);
             if (!member) return;
-            if (row.kind.startsWith('inbox')) return inbox.handleAction({ echo, person, row, action, messageId, progress });
+            if (row.kind.startsWith('inbox')) return inbox.handleAction({ echo, person, row, action, messageId, progress, fromTemplate });
             const isApproval = row.kind === 'approval';
             const reply = (text) => echo.reply(person, text, messageId, project.id, row.id);
 
