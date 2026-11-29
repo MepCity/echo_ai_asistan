@@ -2345,6 +2345,16 @@ describe('social inbox: replies', () => {
         assert.equal(t.store.session(PHONES.yasir), null);
     });
 
+    it('offers "Tamamını gör" too when an item that cannot be replied to has more to show', async () => {
+        t.trypost.inbox.get('i1').can_reply = false;
+        t.trypost.inbox.get('i1').media = [{ type: 'image', url: 'https://trypost.test/inbox-media/i1/0?signature=x', width: 40, height: 30, hosted: true }];
+        await t.user.tap(PHONES.yasir, idsOf(notification)[0]);
+        const answer = t.whatsapp.last(PHONES.yasir);
+        assert.match(bodyOf(answer), /buradan cevap verilemiyor/);
+        assert.deepEqual(answer.interactive.action.buttons.map((button) => button.reply.title), ['Okundu', 'Tamamını gör']);
+        assert.equal(t.store.session(PHONES.yasir), null);
+    });
+
     it('marks an item read on "Okundu", once', async () => {
         await t.user.tap(PHONES.yasir, idsOf(notification)[2], 'read-1');
         await t.user.tap(PHONES.yasir, idsOf(notification)[2], 'read-1'); // a retried webhook
@@ -3492,8 +3502,8 @@ describe('social inbox: "Tamamını gör"', () => {
         await receiveItem(t, inboxItem({ id: 'i3', text: longText }));
         await t.user.tap(PHONES.mehmet, idsOf(t.whatsapp.last(PHONES.mehmet))[0]);
         assert.equal(hints(t, PHONES.mehmet).length, 1);
-        // A replier's template "Okundu": no hint (Cevapla shows the text).
+        // A replier's template "Okundu" on the cut item: the hint too (the DM may be past its reply window).
         await t.user.tapTemplate(PHONES.ayse, idsOf(t.whatsapp.to(PHONES.ayse).find((m) => m.type === 'template'))[2]);
-        assert.equal(hints(t, PHONES.ayse).length, 0);
+        assert.equal(hints(t, PHONES.ayse).length, 1);
     });
 });

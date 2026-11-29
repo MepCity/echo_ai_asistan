@@ -419,13 +419,15 @@ export function createInbox({ project, api, names, timeZone, platformName, decis
     }
 
     /** An answer about an item with an "Okundu" button (it cannot be replied to, the window closed, ...). */
-    function offerRead(echo, person, item, text, messageId) {
+    function offerRead(echo, person, item, text, messageId, more = false) {
+        // When the notification could not show it all (a template cut it, or it has photos), "Tamamını gör" too.
+        const buttons = [{ action: 'ib_read', title: 'Okundu' }, ...(more ? [{ action: 'ib_full', title: 'Tamamını gör' }] : [])];
         echo.enqueue({
             project: project.id,
             itemId: String(item.id),
             kind: 'inbox_note',
             person,
-            message: { text, buttons: [{ action: 'ib_read', title: 'Okundu' }], item, replyTo: messageId, onlyInWindow: true },
+            message: { text, buttons, item, replyTo: messageId, onlyInWindow: true },
             dedupeKey: `${project.id}:inbox-note:${messageId}`,
         });
     }
@@ -873,7 +875,7 @@ export function createInbox({ project, api, names, timeZone, platformName, decis
             const item = row.message.item;
             const valid = {
                 inbox: ['ib_reply', 'ib_hermes', 'ib_read', 'ib_full'],
-                inbox_note: ['ib_read'],
+                inbox_note: ['ib_read', 'ib_full'],
                 inbox_confirm: ['ib_send', 'ib_edit', 'ib_cancel'],
                 inbox_digest: ['ib_all_hermes', 'ib_all_read'],
                 inbox_failed: ['ib_edit', 'ib_read'],
@@ -887,8 +889,9 @@ export function createInbox({ project, api, names, timeZone, platformName, decis
                 const fetched = await fetchCurrent(item);
                 if (fetched.gone) return say('Bu etkileşim artık bulunamadı; silinmiş olabilir.');
                 const current = slim(fetched.item);
-                if (current.can_reply === false) return offerRead(echo, person, current, 'Bu etkileşime buradan cevap verilemiyor.', messageId);
-                if (windowClosed(current, echo.store.now())) return offerRead(echo, person, current, '⌛ Bu etkileşimin cevap süresi dolmuş.', messageId);
+                const more = Boolean(row.message.templateMore) || imagesOf(fetched.item).length > 0;
+                if (current.can_reply === false) return offerRead(echo, person, current, 'Bu etkileşime buradan cevap verilemiyor.', messageId, more);
+                if (windowClosed(current, echo.store.now())) return offerRead(echo, person, current, '⌛ Bu etkileşimin cevap süresi dolmuş.', messageId, more);
                 echo.store.setSession(person.phone, row.id, 'inbox_reply');
                 const previous = previousReply(echo, item, fetched.item);
                 // A text message: the whole text (line breaks kept) in the room left under PROMPT_LIMIT.
@@ -913,8 +916,8 @@ export function createInbox({ project, api, names, timeZone, platformName, decis
             if (action === 'ib_read') {
                 await markRead([item], progress);
                 const ack = say('✓ Okundu olarak işaretlendi.', true) ?? echo.store.outboxByDedupe(`${project.id}:answer:${messageId}`)?.id;
-                // A read-only template has no "Tamamını gör": say once how to get the rest (the press opened the window).
-                if (fromTemplate && row.kind === 'inbox' && row.message.templateMore && !canReply(person)) {
+                // A template has no "Tamamını gör": say once how to get the rest (the press opened the window).
+                if (fromTemplate && row.kind === 'inbox' && row.message.templateMore) {
                     echo.enqueue({
                         project: project.id,
                         kind: 'reply',
