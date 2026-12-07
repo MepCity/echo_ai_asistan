@@ -16,6 +16,13 @@ HOOK = """\
         return True, False
 
 """
+FAILURE_HOOK = """\
+    from agent.echo_codex_recovery import codex_auth_failure_copy
+    _final_response = codex_auth_failure_copy(
+        agent, api_error, messages, current_turn_user_idx,
+    ) or _final_response
+
+"""
 
 
 def patch_recovery(path):
@@ -58,11 +65,41 @@ def patch_recovery(path):
     path.write_text(updated, encoding="utf-8")
 
 
+def patch_failure_copy(path):
+    source = path.read_text(encoding="utf-8")
+    if source.count(FAILURE_HOOK) == 1:
+        return
+    tree = ast.parse(source, filename=str(path))
+    functions = [
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "nonretryable_client_error_result"
+    ]
+    if len(functions) != 1:
+        raise ValueError("Hermes has no compatible terminal failure handler")
+    terminal = functions[0]
+    if "current_turn_user_idx" not in {arg.arg for arg in terminal.args.kwonlyargs}:
+        raise ValueError("Hermes terminal failure handler does not identify the active user turn")
+    boundaries = [
+        node.lineno - 1 for node in terminal.body
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, ast.Name) and node.value.func.id == "_with_delivered_partial"
+    ]
+    if len(boundaries) != 1:
+        raise ValueError("Hermes has no compatible terminal failure copy boundary")
+    lines = source.splitlines(keepends=True)
+    boundary = boundaries[0]
+    updated = "".join(lines[:boundary] + [FAILURE_HOOK] + lines[boundary:])
+    compile(updated, str(path), "exec")
+    path.write_text(updated, encoding="utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("hermes_root", type=Path)
     root = parser.parse_args().hermes_root
-    patch_recovery(root / "agent" / "turn_recovery.py")
+    recovery = root / "agent" / "turn_recovery.py"
+    patch_recovery(recovery)
+    patch_failure_copy(recovery)
     shutil.copyfile(Path(__file__).with_name("echo_codex_recovery.py"), root / "agent" / "echo_codex_recovery.py")
 
 

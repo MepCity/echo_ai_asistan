@@ -376,6 +376,32 @@ yazar (`stt.echo_transcripts`), sonra ona göre cevap verir. İlk mesajda model 
 `bash /opt/echo/app/deploy/oracle/hermes/hermes.sh logs --follow` içinde
 `Transcribing user voice` satırı görünür; hata olursa `transcription failed` satırı nedenini söyler.
 
+**Codex bağlantısının toparlanması.** Hermes eski sohbet verisini temizledikten
+sonra Codex hâlâ `token_expired` döndürürse Echo, güncel istemciyle bir temiz
+deneme daha yapar. TryPost aracı çalışmaya başladıysa bu ek deneme devreye
+girmez. Hermes’in kendi OAuth yenileme akışı, süresi gerçekten dolmuş tokenları
+işler. Tekrar giriş gerektiren terminal hatalar Hermes logunda
+`Echo Codex terminal auth failure (reauth_required=True` olarak işaretlenir.
+
+Oracle kurulumundan bağımsız stage testi, repoda şu komutlarla çalışır. Docker
+konteyneri yalnızca kendi test sunucusuyla konuşur ve canlı veri kullanmaz.
+
+```bash
+hermes_base=nousresearch/hermes-agent@sha256:3e9fe4c6ef36490f43aa0d0d80f9df64e9c92a576eee3042f1a97c8813c05355
+docker build --build-arg HERMES_IMAGE="$hermes_base" -t echo-hermes:codex-recovery-stage deploy/oracle/hermes
+stage_run() {
+  docker run --rm --network none --add-host chatgpt.com:127.0.0.1 \
+    --workdir /opt/hermes -e PYTHONPATH=/opt/hermes \
+    -v "$PWD/test/hermes_codex_recovery_stage.py:/stage.py:ro" \
+    --entrypoint /opt/hermes/.venv/bin/python "$1" /stage.py "${@:2}"
+}
+stage_run "$hermes_base" --expect-baseline-failure
+stage_run echo-hermes:codex-recovery-stage
+stage_run echo-hermes:codex-recovery-stage --rotate
+stage_run echo-hermes:codex-recovery-stage --reject-clean-retry
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s deploy/oracle/hermes/tests
+```
+
 **Komutlar** (`H=/opt/echo/app/deploy/oracle/hermes`):
 
 | Ne | Komut |

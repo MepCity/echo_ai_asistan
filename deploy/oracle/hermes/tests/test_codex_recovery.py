@@ -10,8 +10,8 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from echo_codex_recovery import recover_after_codex_replay
-from install_codex_recovery import patch_recovery
+from echo_codex_recovery import codex_auth_failure_copy, recover_after_codex_replay
+from install_codex_recovery import patch_failure_copy, patch_recovery
 
 
 def token(*, subject="same-user", account="same-workspace", issued=10, expires=1000):
@@ -147,8 +147,57 @@ class CodexRecoveryTests(unittest.TestCase):
         self.agent._replace_primary_openai_client.assert_called_once()
         self.agent._disable_codex_reasoning_replay.assert_not_called()
 
+    def test_failed_adoption_keeps_old_client_and_credential_paired(self):
+        self.rows = [{"id": "entry", "access_token": token(issued=90)}]
+
+        def fail_rebuild(fresh, url, *, reason):
+            self.agent.api_key, self.agent.base_url = fresh, url
+            return False
+
+        self.agent._adopt_openai_credentials.side_effect = fail_rebuild
+        self.assertFalse(self.recover())
+        self.assertEqual(self.agent.api_key, self.original_token)
+        self.agent._sync_client_kwargs_credentials.assert_called_once()
+        self.agent._disable_codex_reasoning_replay.assert_not_called()
+
+    def test_whatsapp_failure_copy_distinguishes_no_tool_from_an_uncertain_publish(self):
+        self.agent.platform = "whatsapp_cloud"
+        self.agent._extract_api_error_context = lambda error: {"reason": error.reason}
+        with self.assertLogs("echo_codex_recovery", level="WARNING") as log:
+            text = codex_auth_failure_copy(self.agent, self.error, self.messages, 1)
+            self.assertIn("gönderi komutu iletilmedi", text)
+            self.error.reason = "token_revoked"
+            text = codex_auth_failure_copy(self.agent, self.error, self.messages, 1)
+            self.assertIn("yeniden giriş", text)
+            self.messages.append({"role": "assistant", "tool_calls": [{"id": "publish"}]})
+            text = codex_auth_failure_copy(self.agent, self.error, self.messages, 1)
+            self.assertIn("kontrol et", text)
+            self.assertNotIn("iletilmedi", text)
+            text = codex_auth_failure_copy(self.agent, self.error, self.messages, None)
+            self.assertIn("kontrol et", text)
+        self.assertIn("reauth_required=True", "\n".join(log.output))
+        self.assertNotIn(self.original_token, "\n".join(log.output))
+        self.agent.platform = "terminal"
+        self.assertIsNone(codex_auth_failure_copy(self.agent, self.error, self.messages, 1))
+
 
 class HookInstallationTests(unittest.TestCase):
+    def test_terminal_copy_hook_installs_once_before_partial_delivery_formatting(self):
+        source = (
+            "def nonretryable_client_error_result(*, current_turn_user_idx):\n"
+            "    _final_response = 'failed'\n"
+            "    _final_response, _keep_partial = _with_delivered_partial(_final_response, delivered)\n"
+            "    return _final_response\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "turn_recovery.py"
+            target.write_text(source)
+            patch_failure_copy(target)
+            updated = target.read_text()
+            patch_failure_copy(target)
+            self.assertEqual(target.read_text(), updated)
+            self.assertLess(updated.index("import codex_auth_failure_copy"), updated.index("_with_delivered_partial"))
+
     def test_inserts_hook_once_after_existing_codex_replay_branch(self):
         source = (
             "def recover_after_classification(agent, api_error, classified, _retry, messages, api_messages):\n"

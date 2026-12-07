@@ -112,7 +112,12 @@ def recover_after_codex_replay(agent, api_error, retry, messages, api_messages):
         candidate = None
 
     if candidate is not None:
+        previous_key, previous_url = agent.api_key, agent.base_url
         if not agent._adopt_openai_credentials(candidate, agent.base_url, reason=_REBUILD_REASON):
+            # Upstream updates the credential fields before trying to replace the client.
+            # Keep those fields paired with the old client if construction failed.
+            agent.api_key, agent.base_url = previous_key, previous_url
+            agent._sync_client_kwargs_credentials()
             return False
     else:
         if _known_expired(agent.api_key, now=now):
@@ -130,3 +135,34 @@ def recover_after_codex_replay(agent, api_error, retry, messages, api_messages):
         candidate is not None,
     )
     return True
+
+
+def codex_auth_failure_copy(agent, error, messages, current_turn_user_idx):
+    """Report terminal WhatsApp failures without guessing the effects of a tool."""
+    if (
+        getattr(agent, "provider", None) != _PROVIDER
+        or getattr(agent, "platform", None) != "whatsapp_cloud"
+        or getattr(error, "status_code", None) != 401
+    ):
+        return None
+
+    error_context = agent._extract_api_error_context(error)
+    reason = error_context.get("reason")
+    reauth_required = reason in ("invalid_grant", "token_revoked", "token_invalidated", "refresh_token_reused")
+    no_tool_activity = (
+        type(current_turn_user_idx) is int
+        and 0 <= current_turn_user_idx < len(messages)
+        and isinstance(messages[current_turn_user_idx], dict)
+        and messages[current_turn_user_idx].get("role") == "user"
+        and _untouched_user_request(messages[current_turn_user_idx:])
+    )
+    logger.warning(
+        "Echo Codex terminal auth failure (reauth_required=%s, no_tool_activity=%s)",
+        reauth_required,
+        no_tool_activity,
+    )
+    if not no_tool_activity:
+        return "İsteği tamamlayamadım. Tekrar göndermeden önce işlemin sonucunu TryPost panelinden kontrol et."
+    if reauth_required:
+        return "Echo’nun model bağlantısı yeniden giriş gerektiriyor. TryPost’a gönderi komutu iletilmedi."
+    return "Echo’nun model bağlantısı bu isteği işleyemedi. TryPost’a gönderi komutu iletilmedi. Tekrar deneyebilirsin."

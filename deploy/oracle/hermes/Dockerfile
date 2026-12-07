@@ -14,10 +14,6 @@ ARG HERMES_IMAGE=nousresearch/hermes-agent:stable
 FROM ${HERMES_IMAGE}
 
 USER root
-COPY install_codex_recovery.py echo_codex_recovery.py /tmp/echo-codex-recovery/
-RUN /opt/hermes/.venv/bin/python /tmp/echo-codex-recovery/install_codex_recovery.py /opt/hermes \
-    && rm -rf /tmp/echo-codex-recovery
-
 RUN set -eu; \
     uv="$(find /opt/hermes/tools -type f -name uv -perm -u+x 2>/dev/null | head -n 1)"; \
     [ -n "$uv" ] || { echo "echo-stt: Hermes imajinda uv bulunamadi (/opt/hermes/tools)" >&2; exit 1; }; \
@@ -33,3 +29,7 @@ RUN set -eu; \
         --constraint /tmp/echo-stt-pins.txt faster-whisper av; \
     rm -rf /tmp/echo-uv-cache /tmp/echo-stt-constraints.txt /tmp/echo-stt-pins.txt; \
     "$python" -c 'import faster_whisper, ctranslate2, av, onnxruntime; print("echo-stt: faster-whisper", faster_whisper.__version__, "ctranslate2", ctranslate2.__version__)'
+
+COPY install_codex_recovery.py echo_codex_recovery.py /tmp/echo-codex-recovery/
+RUN /opt/hermes/.venv/bin/python /tmp/echo-codex-recovery/install_codex_recovery.py /opt/hermes \
+    && rm -rf /tmp/echo-codex-recovery
