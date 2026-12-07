@@ -1491,6 +1491,25 @@ describe('assistant (Hermes) behind Echo', () => {
         assert.equal(t.store.inbox('m1').status, 'done');
     });
 
+    it('forwards overlapping deliveries of the same WhatsApp message to Hermes only once', async () => {
+        const text = 'Yarınki gönderiyi planla';
+        const first = t.user.say(PHONES.yasir, text, null, 'wamid.command');
+        assert.equal(t.store.inbox('wamid.command').status, 'processing');
+
+        await Promise.all([
+            first,
+            t.user.say(PHONES.yasir, text, null, 'wamid.command'),
+            t.user.say(PHONES.yasir, text, null, 'wamid.command'),
+            t.user.say(PHONES.yasir, text, null, 'wamid.new-command'),
+        ]);
+        await t.user.say(PHONES.yasir, text, null, 'wamid.command');
+
+        assert.deepEqual(hermes.messages().map((message) => message.id), ['wamid.command', 'wamid.new-command']);
+        assert.equal(t.store.inbox('wamid.command').attempts, 1);
+        assert.equal(t.store.inbox('wamid.command').status, 'done');
+        assert.equal(t.store.inbox('wamid.new-command').status, 'done');
+    });
+
     it('passes on exactly what Meta sent: message, contact and metadata', async () => {
         const server = createHttpServer({ config: t.config, echo: t.echo });
         await new Promise((resolve) => server.listen(0, resolve));
