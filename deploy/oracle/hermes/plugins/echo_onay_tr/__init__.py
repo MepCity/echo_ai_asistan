@@ -1,7 +1,7 @@
 """echo_onay_tr: a short Turkish body for Hermes' WhatsApp approval card of Echo's MCP tools.
 
 Why a plugin that wraps two functions: Hermes has no supported way to change this text. The trust
-gate (tools/mcp_tool_handlers.py, ``_ask_for_call``) builds the body as fixed English f-strings
+gate (tools/mcp/policy.py, before that tools/mcp_tool_handlers.py; ``_ask_for_call``) builds the body as fixed English f-strings
 ("MCP tool '…' on UNTRUSTED server '…' wants to run. … Arguments: {json}") and hands it to
 ``tools.approval_prompt.request_elicitation_consent``; no locale key, config option, tool annotation
 or hook can change it (``pre_approval_request`` is an observer, its return value is ignored).
@@ -177,13 +177,33 @@ def _write_status(ok, text):
         pass
 
 
+# Where Hermes keeps the trust gate and the consent prompt, newest layout first. A newer Hermes still
+# imports the older names (as leftovers without the gate), so the order matters.
+HERMES_LAYOUTS = (("tools.mcp.policy", "approval.prompt"), ("tools.mcp_tool_handlers", "tools.approval_prompt"))
+
+
+def _hermes_modules():
+    """(gate module, prompt module) of this Hermes: the first layout that imports and has the gate."""
+    import importlib  # noqa: PLC0415
+    error = LookupError("no known Hermes layout")
+    for gate_name, prompt_name in HERMES_LAYOUTS:
+        try:
+            gate, prompt = importlib.import_module(gate_name), importlib.import_module(prompt_name)
+        except ImportError as exc:
+            error = exc
+            continue
+        if callable(getattr(gate, "_trust_gate_check", None)) and callable(getattr(prompt, "request_elicitation_consent", None)):
+            return gate, prompt
+        error = LookupError(f"_trust_gate_check / request_elicitation_consent not found in {gate_name} / {prompt_name}")
+    raise error
+
+
 def install(handlers=None, prompt=None):
     """Wraps the two functions once. Returns (ok, text); never raises."""
     try:
-        if handlers is None:
-            import tools.mcp_tool_handlers as handlers  # noqa: PLC0415 (Hermes' module, in its process)
-        if prompt is None:
-            import tools.approval_prompt as prompt  # noqa: PLC0415
+        if handlers is None or prompt is None:
+            found = _hermes_modules()
+            handlers, prompt = handlers or found[0], prompt or found[1]
         gate = getattr(handlers, "_trust_gate_check", None)
         consent = getattr(prompt, "request_elicitation_consent", None)
         if not callable(gate) or not callable(consent):
@@ -198,7 +218,7 @@ def install(handlers=None, prompt=None):
         except (OSError, TypeError):
             source = ""
         if source and "wants to run" not in source:
-            raise LookupError("the trust-gate text in tools/mcp_tool_handlers.py changed")
+            raise LookupError(f"the trust-gate text in {handlers.__name__} changed")
 
         if not getattr(gate, MARK, False):
             handlers._trust_gate_check = _wrap_gate(gate)

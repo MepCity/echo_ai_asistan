@@ -282,5 +282,64 @@ class NoEscapeInCardTest(unittest.TestCase):
         self.assertNotRegex(source.lower(), r"\\ufe0f|\\u200d|\\U0001f")
 
 
+class LayoutTest(unittest.TestCase):
+    """install() without arguments finds the gate in whichever layout this Hermes has."""
+
+    NAMES = ("tools", "tools.approval_prompt", "tools.mcp_tool_handlers", "tools.mcp", "tools.mcp.policy",
+             "approval", "approval.prompt")
+
+    def setUp(self):
+        self._saved = {name: sys.modules.get(name) for name in self.NAMES}
+        self._hint = echo_onay_tr.rewrite.__defaults__
+        echo_onay_tr.rewrite.__defaults__ = (None, no_hint)
+
+    def tearDown(self):
+        echo_onay_tr.rewrite.__defaults__ = self._hint
+        for name, module in self._saved.items():
+            sys.modules.pop(name, None)
+            if module is not None:
+                sys.modules[name] = module
+
+    def ask_about(self, gate):
+        return gate._trust_gate_check("trypost", "create-post-tool", None, {"content": "Merhaba", "platforms": ["instagram"]})
+
+    def test_older_hermes_keeps_the_gate_in_tools_mcp_tool_handlers(self):
+        handlers, _, prompts = fake_hermes()
+        for name in ("tools.mcp", "tools.mcp.policy", "approval", "approval.prompt"):
+            sys.modules.pop(name, None)
+        ok, text = echo_onay_tr.install()
+        self.assertTrue(ok, text)
+        self.ask_about(handlers)
+        self.assertNotIn("UNTRUSTED", prompts[0][0])
+
+    def test_newer_hermes_moved_it_to_tools_mcp_policy_and_approval_prompt(self):
+        old_handlers, old_prompt, prompts = fake_hermes()
+        # The gate and the prompt live in the new modules; the old names still import, without the gate.
+        package = types.ModuleType("tools.mcp")
+        package.__path__ = []
+        policy = types.ModuleType("tools.mcp.policy")
+        approval = types.ModuleType("approval")
+        approval.__path__ = []
+        prompt = types.ModuleType("approval.prompt")
+        prompt.request_elicitation_consent = old_prompt.request_elicitation_consent
+        gate = old_handlers._trust_gate_check
+
+        def _trust_gate_check(server_name, tool_name, booked=None, args=None):
+            sys.modules["tools.approval_prompt"].request_elicitation_consent = prompt.request_elicitation_consent
+            return gate(server_name, tool_name, booked, args)
+
+        policy._trust_gate_check = _trust_gate_check
+        policy.SOURCE_MARK = "wants to run"
+        del old_handlers._trust_gate_check
+        sys.modules.update({"tools.mcp": package, "tools.mcp.policy": policy, "approval": approval, "approval.prompt": prompt})
+        ok, text = echo_onay_tr.install()
+        self.assertTrue(ok, text)
+        self.assertTrue(getattr(policy._trust_gate_check, echo_onay_tr.MARK, False))
+        self.assertTrue(getattr(prompt.request_elicitation_consent, echo_onay_tr.MARK, False))
+        self.ask_about(policy)
+        self.assertNotIn("UNTRUSTED", prompts[0][0])
+        self.assertIn("TryPost", prompts[0][0])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
