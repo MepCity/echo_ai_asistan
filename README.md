@@ -493,7 +493,11 @@ afişlerin kuralları `deploy/oracle/brand/resmi-afis-kurallari.md` dosyasındad
 sadece afiş böyle bir kullanım içinse okur (`get_official_poster_rules`); sosyal medya görselleri
 etkilenmez, kullanım belli değilse bir kez sorar. Dosya uygulamayla dağıtılır: kuralları değiştirip
 pushladıktan sonra sunucuda `update.sh` yeter. Dosyada kural yokken Echo kuralların tanımlı
-olmadığını söyler ve afişi normal tasarlar.
+olmadığını söyler ve afişi normal tasarlar. Resmi Marmara Üniversitesi logosu
+(`deploy/oracle/brand/mu-logo.png`, koyu zemin için `mu-logo-dark.png`; üniversitenin kurumsal logo
+paketindeki yatay PNG'ler, değiştirilmeden) model tarafından çizilmez: `add_logo` aracı
+`universite_logosu: true` ile onu görsel genişliğinin %20'si kadar, kulüp logosundan ayrı bir
+köşeye birebir ekler.
 
 **Türkçe onay mesajı:** Hermes'in onay kartının ortası normalde sabit İngilizce ("MCP tool … on
 UNTRUSTED server … Arguments: {json}") ve WhatsApp'ın 1024 karakter sınırını aşınca uzun metni önce

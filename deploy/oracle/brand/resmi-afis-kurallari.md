@@ -32,11 +32,16 @@ tahmin etme.
 
 ## Üniversite logosu (Kurumsal Kimlik Rehberi)
 
-- Üniversite logosu sistemde yok ve yapay zekâ ile çizilemez: rehber logonun deforme edilmesini,
+- Üniversite logosunu asla modele çizdirme ve brifte isteme: rehber logonun deforme edilmesini,
   yeniden çizilmesini, renginin, yazı karakterinin ve oranlarının değiştirilmesini yasaklıyor.
-  Bu yüzden görselde üniversite logosunu modele çizdirme. Bunun yerine afişte logo için sade, düz
-  renkli, boş bir alan bırak (kulüp logosunun karşı üst köşesi uygundur) ve kullanıcıya şunu söyle:
-  üniversite logosunun resmi dosyadan o alana eklenmesi gerekiyor.
+  Resmi logo dosyası sistemde var ve add_logo ile birebir eklenir. Sıra şöyle:
+  1. Brifte bir üst köşede (varsayılan sol üst) sade, düz renkli, boş bir alan iste; o alana yazı,
+     desen, fotoğraf gelmesin. Kulüp logosunu başka bir köşeye al (logo_konum).
+  2. Görsel hazır olunca add_logo'yu universite_logosu: true ile çağır (köşe farklıysa
+     universite_konum ver). Modelin çizdiği kulüp logosu düzgünse kulup_logosu: false kullan, bozuksa
+     varsayılanı bırak; ikisi birlikte eklenir. Bu adım kredi harcamaz ama onay ister.
+  3. Kullanıcıya logolu hali göster. Logo yazının ya da desenin üstüne geldiyse söyle ve başka köşe
+     öner.
 - Logonun çevresinde boşluk kalmalı; içine ya da hemen yanına yazı, slogan, grafik ya da fotoğraf
   girmemeli. Logo karışık, yoğun desenli zemine konmaz; zemin sade olmalı.
 - Açık zeminde logo lacivert (Pantone 541 C) ve siyah, koyu zeminde beyaz kullanılır. Başka renge

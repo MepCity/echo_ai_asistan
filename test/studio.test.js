@@ -1245,6 +1245,46 @@ describe('studio: logo compositing (add_logo)', () => {
         assert.equal(store.get(id).final_variant, 'logo');
     });
 
+    it('add_logo with universite_logosu composites the official university logo too, each in its own corner', async () => {
+        const magick = fakeMagick(0.9);
+        const { gateway, higgsfield, store } = setup({ compositor: createLogoCompositor({ run: magick.run }) });
+        const id = (await image(gateway, { baslik: 'Atölye' })).text.match(/generation_id: (gen_\w+)/)[1];
+        const calls = higgsfield.calls.length;
+        const both = await call(gateway, 'add_logo', { generation_id: id, universite_logosu: true });
+        assert.match(both.text, /gerçek kulüp logosu \(sağ alt köşe/);
+        assert.match(both.text, /resmi Marmara Üniversitesi logosu \(sol üst köşe, açık zemin için lacivert\)/);
+        assert.equal(higgsfield.calls.length, calls, 'no credits');
+        const compose = magick.calls.at(-1);
+        const files = compose.filter((arg) => String(arg).endsWith('.png') && !String(arg).startsWith('png:'));
+        assert.ok(files[1].endsWith('logo.png') && files[2].endsWith('mu-logo.png'), files.join(' '));
+        assert.equal(compose.filter((arg) => arg === '-composite').length, 2);
+        assert.equal(store.get(id).logo_corner, 'alt-sag');
+
+        // Only the university logo: the club corner stays what it was; a dark corner gets the dark-ground logo.
+        const dark = fakeMagick(0.1);
+        const second = setup({ compositor: createLogoCompositor({ run: dark.run }) });
+        const other = (await image(second.gateway, { baslik: 'Atölye' })).text.match(/generation_id: (gen_\w+)/)[1];
+        const only = await call(second.gateway, 'add_logo', { generation_id: other, universite_logosu: true, kulup_logosu: false, universite_konum: 'ust-sag' });
+        assert.match(only.text, /resmi Marmara Üniversitesi logosu \(sağ üst köşe, koyu zemin için açık renkli\)/);
+        assert.doesNotMatch(only.text, /kulüp logosu \(/);
+        assert.ok(dark.calls.at(-1).some((arg) => String(arg).endsWith('mu-logo-dark.png')));
+        assert.equal(dark.calls.at(-1).filter((arg) => arg === '-composite').length, 1);
+
+        assert.match((await call(gateway, 'add_logo', { generation_id: id, konum: 'ust-sol', universite_logosu: true, universite_konum: 'ust-sol' })).text, /aynı köşede olamaz/);
+        assert.match((await call(gateway, 'add_logo', { generation_id: id, kulup_logosu: false })).text, /Eklenecek logo yok/);
+        assert.match((await call(gateway, 'add_logo', { generation_id: id, konum: 'ust-sol', universite_logosu: true })).text, /Üniversitesi logosu \(sağ üst köşe/);
+    });
+
+    it('the shipped university logos are the official PNGs, wider than the club logo', () => {
+        const box = logoBox({ width: 1000, height: 1414, corner: 'ust-sol', logoWidth: 945, logoHeight: 295, share: 0.2 });
+        assert.deepEqual(box, { x: 50, y: 50, width: 200, height: 62 });
+        for (const name of ['mu-logo.png', 'mu-logo-dark.png']) {
+            const bytes = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'deploy', 'oracle', 'brand', name));
+            assert.equal(bytes.readUInt32BE(16), 945, name);
+            assert.equal(bytes.readUInt32BE(20), 295, name);
+        }
+    });
+
     it('add_logo refuses without a compositor, for audio, and for an unknown generation', async () => {
         const { gateway } = setup();
         const id = (await image(gateway)).text.match(/generation_id: (gen_\w+)/)[1];
