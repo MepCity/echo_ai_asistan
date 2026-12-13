@@ -501,6 +501,17 @@ studio'nun `POST /approval-hint` ucundan gelir (aynı modelin son gerçek tahmin
 güncellemesi eklentinin sardığı kodu değiştirirse eklenti hiçbir şey yapmaz, Hermes'in kendi kartı
 çıkar; `setup-hermes.sh` (ve `update.sh`) sonunda durumu yazar (`/opt/hermes/data/plugins/echo_onay_tr/status.json`).
 
+**Türkçe limit mesajı:** Model kullanım limiti dolunca (HTTP 429) Hermes sabit İngilizce bir metin
+gönderiyor: CLI tavsiyeleri ("/retry", "hermes fallback add"), UTC saatiyle "Limit resets at 12:49",
+her deneme için ayrı bir "Rate limited … Waiting" satırı ve İngilizce kapanış cümlesi.
+`deploy/oracle/hermes/plugins/echo_limit_tr` eklentisi yalnızca bu metni değiştirir: "Echo’nun yapay
+zekâ kullanım limiti doldu, bu yüzden isteğin işlenmedi. / Limit saat 15:50 gibi yenilenecek (yaklaşık
+2 sa 8 dk sonra). O saatten sonra mesajını tekrar gönder." Saat İstanbul saatidir; ara "Rate limited"
+satırları WhatsApp'a gitmez; diğer hatalarda kapanış cümlesi de Türkçe olur ("İsteğin işlenmedi. Hâlâ
+istiyorsan tekrar gönder."). Yeniden deneme ve bekleme davranışı aynen kalır. Hermes güncellemesi
+sarılan kodu değiştirirse o kısımda Hermes'in kendi metni çıkar; durum
+`/opt/hermes/data/plugins/echo_limit_tr/status.json` dosyasına yazılır ve `setup-hermes.sh` sonunda gösterilir.
+
 **Geç biten üretim:** Üretim çağrısı "hâlâ hazırlanıyor" dediyse ve iş sonra arka plan kontrolünde
 biterse, studio isteyen kişiye (`requested_by` → `config.json` `people[].phone`, yalnızca asistanı
 kullanabilen kişiler) WhatsApp'tan kısa bir "🎨 … hazır." mesajı ve önizlemeyi kendisi gönderir

@@ -80,7 +80,7 @@ LOCALE_TR = {
 # Hermes plugin (deploy/oracle/hermes/plugins/<name>, copied to $HERMES_HOME/plugins by
 # setup-hermes.sh). User plugins are opt-in through plugins.enabled. One listed under
 # plugins.disabled stays off (Hermes then shows its own English approval text).
-ECHO_PLUGINS = ["echo_onay_tr"]
+ECHO_PLUGINS = ["echo_onay_tr", "echo_limit_tr"]
 
 # Voice messages (Hermes gateway/run_inbound_transcription.py, tools/transcription_tools.py): local
 # faster-whisper, free and on the VM. "small" because "base" gets Turkish badly wrong; on the VM's two

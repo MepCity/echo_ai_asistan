@@ -1,0 +1,7 @@
+# echo-managed: setup-hermes.sh copies this folder to /opt/hermes/data/plugins/echo_limit_tr and
+# configure.py adds "echo_limit_tr" to plugins.enabled. See __init__.py.
+name: echo_limit_tr
+version: "1.0.0"
+kind: standalone
+description: "Echo: model kullanim limiti dolunca WhatsApp mesaji Turkce ve Istanbul saatiyle (ne zaman tekrar denenecegi yazar)."
+author: Echo

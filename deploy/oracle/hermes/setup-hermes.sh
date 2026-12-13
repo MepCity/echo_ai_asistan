@@ -125,6 +125,22 @@ if [ ! -f "$PLUGIN_DST/plugin.yaml" ] || grep -q 'echo-managed' "$PLUGIN_DST/plu
 else
   echo "$PLUGIN_DST senin duzenledigin haliyle birakildi."
 fi
+# --- Turkish usage-limit message: Hermes plugin echo_limit_tr -----------------------------------
+# When the model's usage limit is reached Hermes answers in fixed English, with CLI advice and the
+# reset time in UTC. The plugin (plugins/echo_limit_tr/__init__.py) swaps only that copy for a short
+# Turkish message with the reset time in Istanbul time; retries and every other failure are unchanged.
+LIMIT_SRC=$HERE/plugins/echo_limit_tr
+LIMIT_DST=$DATA/plugins/echo_limit_tr
+if [ ! -f "$LIMIT_DST/plugin.yaml" ] || grep -q 'echo-managed' "$LIMIT_DST/plugin.yaml"; then
+  mkdir -p "$LIMIT_DST"
+  for file in plugin.yaml __init__.py; do
+    install -m 644 "$LIMIT_SRC/$file" "$LIMIT_DST/$file"
+  done
+  rm -rf "$LIMIT_DST/__pycache__"
+  echo "Turkce limit mesaji eklentisi kopyalandi: $LIMIT_DST"
+else
+  echo "$LIMIT_DST senin duzenledigin haliyle birakildi."
+fi
 
 python3 -I "$HERE/configure.py" "$DATA/config.yaml"
 echo "config.yaml: saglayici openai-codex (secilen model korunur), TryPost MCP (OAuth, yazma araclari onayli), studio MCP (Higgsfield gorsel/ses; uretim ve TryPost'a ekleme onayli), riskli araclar kapali, profil teklifi ve komut ipuclari kapali, dil tr; onay mesaji Turkce (locales/tr.yaml + echo_onay_tr eklentisi)."
@@ -257,6 +273,12 @@ else
   echo "UYARI: echo_onay_tr eklentisi Hermes acildiktan sonra durum yazmadi (yuklenmemis olabilir)."
   echo "  Onaylar yine calisir; metin Hermes'in kendi Ingilizce metni olur. Kontrol: bash $HERE/hermes.sh plugins list"
   echo "  ve ilk mesajdan sonra: cat $PLUGIN_DST/status.json"
+fi
+if [ -f "$LIMIT_DST/status.json" ] && [ "$(jq -r '.time // 0' "$LIMIT_DST/status.json" 2>/dev/null || echo 0)" -ge "$restarted_at" ]; then
+  [ "$(jq -r '.ok' "$LIMIT_DST/status.json")" = true ] || printf 'UYARI: '
+  echo "Limit mesaji: $(jq -r '.message' "$LIMIT_DST/status.json")"
+else
+  echo "UYARI: echo_limit_tr eklentisi Hermes acildiktan sonra durum yazmadi; limit dolunca Hermes'in kendi Ingilizce metni gider."
 fi
 
 # --- Voice messages: faster-whisper (local, free speech-to-text) ---------------------------------

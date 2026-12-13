@@ -240,3 +240,11 @@ describe('approval card: Hermes plugin wiring (fake Hermes modules)', { skip }, 
         assert.match(result.stderr, /Ran \d+ tests[\s\S]*OK/);
     });
 });
+
+describe('usage-limit message: Hermes plugin echo_limit_tr (fake Hermes modules)', { skip }, () => {
+    it('python tests pass: Turkish copy with the Istanbul reset time, wraps once, fails safe', () => {
+        const result = spawnSync(python, ['-B', '-I', join(ROOT, 'test/hermes_limit_tr_test.py')], { encoding: 'utf8' });
+        assert.equal(result.status, 0, result.stderr + result.stdout);
+        assert.match(result.stderr, /Ran \d+ tests[\s\S]*OK/);
+    });
+});
