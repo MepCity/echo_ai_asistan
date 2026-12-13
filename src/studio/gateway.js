@@ -114,6 +114,9 @@ export const MESSAGES = {
 
 /** The club's name as it is written on posters. */
 export const CLUB_NAME = 'Marmara Yapay Zeka Kulübü';
+/** What get_official_poster_rules answers while no rules are written down. */
+const OFFICIAL_POSTER_RULES_MISSING =
+    'Resmi afiş kuralları henüz tanımlı değil. Kullanıcıya bunu söyle: afişi normal şekilde tasarlayabilirsin, ama resmi kurallara uygunluğunu kendisinin kontrol etmesi gerekir.';
 const TURKISH_LETTERS = 'ç ğ ı İ ö ş ü (and Ç Ğ Ö Ş Ü)';
 
 /** One line of text for the image, NFC (precomposed Turkish letters), no control characters, double quotes made single. */
@@ -921,6 +924,13 @@ export function createStudioGateway({ settings, store, higgsfield, auth = null, 
             handler: () => brandKit(),
         },
         {
+            name: 'get_official_poster_rules',
+            description: 'Resmi afiş kuralları: okulda asılacak, stantta kullanılacak ya da resmi bir başvuruya eklenecek afişlerin uyması gereken kurallar. Sadece afiş böyle resmi bir kullanım içinse, üretmeden önce oku; sosyal medya görselleri için gerekmez.',
+            inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+            annotations: { title: 'Resmi afiş kuralları', readOnlyHint: true, openWorldHint: false },
+            handler: () => officialPosterRules(),
+        },
+        {
             name: 'studio_usage',
             description: 'Bugünkü üretim kullanımı, kalan kredi ve adet sınırları, bekleme süresi ve devam eden üretim. Kredi harcamaz.',
             inputSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -1067,6 +1077,18 @@ export function createStudioGateway({ settings, store, higgsfield, auth = null, 
             .map(([key, ratio]) => `${key}: ${ratio}`)
             .join(', ');
         return `${text.trim()}\n\n---\nGeçitteki ayarlar: platform oranları ${ratios}. generate_image: baslik/alt_metin görsele aynen yazılır; logo (varsayılan true) gerçek logo dosyasını referans verir; yerini model kompozisyona göre seçer, logo_konum (${LOGO_CORNERS.join(', ')}) sadece köşe istenirse. secenek: 2 farklı stilde iki ayrı görsel üretir (iki kat kredi). Logo bozuk çıkarsa add_logo (kredi harcamaz). Hedefli değişiklik için edit_image; yeni fikir için yeni generate_image.`;
+    }
+
+    /** The rules a poster for official use must follow (a file shipped with the app), or that none are set. */
+    function officialPosterRules() {
+        let text = '';
+        try {
+            text = readFileSync(settings.officialPosterRulesFile, 'utf8').replace(/<!--[\s\S]*?-->/g, '').trim();
+        } catch {
+            // No file: the same answer as an empty one.
+        }
+        if (!text) return OFFICIAL_POSTER_RULES_MISSING;
+        return `${text}\n\n---\nBu kurallar sadece resmi kullanım (okulda asma, stant, resmi başvuru) içindir. Brifi bu kurallara göre yaz; bir kuralı araçlarla karşılayamıyorsan (ör. elinde olmayan bir logo, ölçü ya da onay) üretmeden önce kullanıcıya söyle.`;
     }
 
     function usageText() {

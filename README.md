@@ -457,6 +457,7 @@ yalnızca şu araçları verir:
 | Araç | Ne yapar | Onay |
 | --- | --- | --- |
 | `get_brand_kit` | `/opt/echo/brand-kit.md` (marka kiti) | yok (salt okunur) |
+| `get_official_poster_rules` | `deploy/oracle/brand/resmi-afis-kurallari.md` (resmi afiş kuralları) | yok (salt okunur) |
 | `studio_usage` | bugünkü/aylık kullanım, kalan sınırlar, bekleme | yok |
 | `get_generation` | başlamış bir üretimin sonucu (yeni kredi harcamaz) | yok |
 | `get_original_file` | asıl dosyayı WhatsApp'a belge olarak göndermek için yol | yok |
@@ -486,6 +487,13 @@ ya da `studio.logoMediaMaxDays`, varsayılan 7 gün sonra yeniden yüklenir). Mo
 o köşenin ortalama parlaklığına göre koyu zeminde beyaz yazılı, açık zeminde lacivert logoyu seçer.
 Sunucudaki `/opt/echo/brand-kit.md` güncellemelerde değişmez; dağıtılan kitin
 `brand-kit-version` satırı daha yeniyse `studio-prepare.sh` (update.sh) bunu bir NOT ile söyler.
+
+**Resmi afiş kuralları:** Okulda asılacak, stantta kullanılacak ya da resmi bir başvuruya eklenecek
+afişlerin kuralları `deploy/oracle/brand/resmi-afis-kurallari.md` dosyasındadır. Echo bu dosyayı
+sadece afiş böyle bir kullanım içinse okur (`get_official_poster_rules`); sosyal medya görselleri
+etkilenmez, kullanım belli değilse bir kez sorar. Dosya uygulamayla dağıtılır: kuralları değiştirip
+pushladıktan sonra sunucuda `update.sh` yeter. Dosyada kural yokken Echo kuralların tanımlı
+olmadığını söyler ve afişi normal tasarlar.
 
 **Türkçe onay mesajı:** Hermes'in onay kartının ortası normalde sabit İngilizce ("MCP tool … on
 UNTRUSTED server … Arguments: {json}") ve WhatsApp'ın 1024 karakter sınırını aşınca uzun metni önce

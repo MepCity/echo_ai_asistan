@@ -166,9 +166,9 @@ describe('studio gateway: tools and allowlist', () => {
     it('lists only the studio tools, read-only ones marked readOnlyHint', () => {
         const { gateway } = setup();
         const names = gateway.tools.map((tool) => tool.name).sort();
-        assert.deepEqual(names, ['add_logo', 'attach_to_trypost', 'edit_image', 'generate_audio', 'generate_image', 'get_brand_kit', 'get_generation', 'get_original_file', 'studio_usage']);
+        assert.deepEqual(names, ['add_logo', 'attach_to_trypost', 'edit_image', 'generate_audio', 'generate_image', 'get_brand_kit', 'get_generation', 'get_official_poster_rules', 'get_original_file', 'studio_usage']);
         const readOnly = gateway.tools.filter((tool) => tool.annotations.readOnlyHint === true).map((tool) => tool.name).sort();
-        assert.deepEqual(readOnly, ['get_brand_kit', 'get_generation', 'get_original_file', 'studio_usage']);
+        assert.deepEqual(readOnly, ['get_brand_kit', 'get_generation', 'get_official_poster_rules', 'get_original_file', 'studio_usage']);
         for (const tool of gateway.tools) assert.ok(!/video/.test(tool.name));
     });
 
@@ -662,6 +662,20 @@ describe('studio gateway: results, WhatsApp preview and TryPost', () => {
         const result = await call(gateway, 'get_brand_kit', {});
         assert.match(result.text, /Öğren · Paylaş · Üret/);
         assert.match(result.text, /story: 9:16/);
+    });
+
+    it('get_official_poster_rules returns the rules file, and says so when there are none', async () => {
+        const { gateway, settings } = setup();
+        settings.officialPosterRulesFile = join(dirname(settings.brandKitFile), 'rules.md');
+        assert.match((await call(gateway, 'get_official_poster_rules', {})).text, /henüz tanımlı değil/);
+        writeFileSync(settings.officialPosterRulesFile, '<!-- not -->\n');
+        assert.match((await call(gateway, 'get_official_poster_rules', {})).text, /henüz tanımlı değil/);
+        writeFileSync(settings.officialPosterRulesFile, '<!-- not -->\n- Afişte üniversite logosu bulunur.');
+        const result = await call(gateway, 'get_official_poster_rules', {});
+        assert.match(result.text, /üniversite logosu bulunur/);
+        assert.doesNotMatch(result.text, /not -->/);
+        assert.match(result.text, /sadece resmi kullanım/);
+        assert.equal(result.isError ?? false, false);
     });
 });
 

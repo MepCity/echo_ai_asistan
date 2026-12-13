@@ -24,7 +24,8 @@ import { DEFAULT_LOGO_DIR } from './compose.js';
  *     "lateMaxHours": 24,              // a 'late' job is polled this long, then marked 'unknown'
  *     "logoDir": "...",                // logo.png / logo-dark.png (default deploy/oracle/brand, or STUDIO_LOGO_DIR)
  *     "logoMediaMaxDays": 7,           // re-upload the cached logo media to Higgsfield after this many days
- *     "previewDir": "...", "hermesPreviewDir": "...", "referenceDirs": ["..."], "brandKitFile": "..."
+ *     "previewDir": "...", "hermesPreviewDir": "...", "referenceDirs": ["..."], "brandKitFile": "...",
+ *     "officialPosterRulesFile": "..." // default <logoDir>/resmi-afis-kurallari.md, or STUDIO_OFFICIAL_POSTER_RULES
  *   }
  * }
  *
@@ -201,6 +202,8 @@ export function normalizeStudio(raw, config, env = process.env) {
         brandKitFile: value.brandKitFile ?? env.STUDIO_BRAND_KIT ?? join(dataDir, 'brand-kit.md'),
         // The club logo PNGs (logo.png, logo-dark.png; deploy/oracle/brand, shipped in the image).
         logoDir: value.logoDir ?? env.STUDIO_LOGO_DIR ?? DEFAULT_LOGO_DIR,
+        // The rules a poster for official use must follow; shipped with the app, so a deploy updates it.
+        officialPosterRulesFile: value.officialPosterRulesFile ?? env.STUDIO_OFFICIAL_POSTER_RULES ?? join(value.logoDir ?? env.STUDIO_LOGO_DIR ?? DEFAULT_LOGO_DIR, 'resmi-afis-kurallari.md'),
         // A cached Higgsfield media id of a logo is uploaded again after this many days (or when the file changes).
         logoMediaMaxDays: number(value.logoMediaMaxDays, 7, 'logoMediaMaxDays', 0),
         people: config.people.map((person) => person.id),
