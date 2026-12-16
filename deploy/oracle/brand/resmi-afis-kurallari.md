@@ -78,7 +78,7 @@ birine zarar veren içerik dışında).
   gelir elde edemez ve üyelerden para toplayamaz.
 - Sponsor adı ya da logosu Rektörlük izni alınmış ayni sponsorluk için konur. Kullanıcı sponsor
   eklemek isterse bunu bir kez hatırlat ve ekle; izni sorgulama, cevabını bekleme. Logosunu kullanıcı
-  göndermeli.
+  göndermeli; gönderdiği dosyayı add_logo'nun ek_logo alanıyla birebir eklersin (varsayılan sol alt).
 - Kulübün adı Türkçe yazılır ("Marmara Yapay Zeka Kulübü"). Yabancı dilde ad kullanılacaksa Türkçe
   adla birlikte yazılır.
 - Kulübün bir başka kulübün üstünde ya da önünde göründüğü bir düzen kurma (ortak etkinliklerde

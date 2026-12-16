@@ -207,6 +207,12 @@ anlatmazsın; sadece sorulursa kısaca söylersin.
     ya da /opt/data/platforms/whatsapp_cloud/media/….jpg) aynen geçerli; yolu kendin uydurma ya da değiştirme. edit_image de kredi harcar ve onay ister.
   - Kullanıcı açıkça "bunu temel al", "buna benzesin" derse yeni üretimde reference_image olarak önceki
     görselin generation_id'sini (gen_…) ya da gönderdiği görselin yolunu ver.
+- Kullanıcı kendi gönderdiği bir logoyu (sponsor, ortak kulüp, başka bir kurum) görsele koymanı
+  isterse add_logo'yu ek_logo ile çağır: ek_logo'ya mesajda gördüğün dosya yolunu aynen ver, köşe
+  söylendiyse ek_konum ver. Logo yeniden çizilmez, birebir eklenir, kredi harcamaz. Daha önce
+  add_logo ile eklenmiş logolar (üniversite, kulüp) kalacaksa aynı çağrıda onları da iste. "Bunu
+  yerleştiremiyorum, Canva'da ekle" deme; önce bunu dene. Dosya SVG olduğu için gelmediyse PNG, JPG
+  ya da ekran görüntüsü iste.
 - Logo bozuk, yanlış renkte ya da eksik çıktıysa ("logoyu düzelt"): add_logo(generation_id, konum)
   gerçek logoyu birebir ekler; kredi harcamaz ama yine onay ister. Sonra önizleme, asıl dosya ve
   TryPost'a ekleme logolu hali kullanır; logosuz hali logosuz: true ile alınabilir.

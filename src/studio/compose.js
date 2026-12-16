@@ -38,6 +38,21 @@ export const LOGO_KINDS = {
     club: { light: 'logo', dark: 'logo-dark', share: LOGO_WIDTH_SHARE },
     university: { light: 'mu-logo', dark: 'mu-logo-dark', share: 0.2 },
 };
+/** A logo the user sent (a sponsor's, another club's): fitted into this share of the width and of the height. */
+export const CUSTOM_LOGO_WIDTH_SHARE = 0.18;
+export const CUSTOM_LOGO_HEIGHT_SHARE = 0.09;
+
+/** Where a user's logo goes: its own proportions, fitted into the custom box of `corner`, same margin as logoBox. */
+export function customLogoBox({ width, height, corner, logoWidth, logoHeight }) {
+    if (!LOGO_CORNERS.includes(corner)) throw new Error(`unknown logo corner ${corner}`);
+    if (!(logoWidth > 0 && logoHeight > 0)) throw new Error('logo size unknown');
+    const scale = Math.min((width * CUSTOM_LOGO_WIDTH_SHARE) / logoWidth, (height * CUSTOM_LOGO_HEIGHT_SHARE) / logoHeight);
+    const w = Math.max(1, Math.round(logoWidth * scale));
+    const h = Math.max(1, Math.round(logoHeight * scale));
+    const margin = Math.round(Math.min(width, height) * LOGO_MARGIN_SHARE);
+    return { x: corner.endsWith('sag') ? width - margin - w : margin, y: corner.startsWith('alt') ? height - margin - h : margin, width: w, height: h };
+}
+
 /** The corner the university logo takes when none is given: a top corner, away from the club logo. */
 export const universityCornerFor = (clubCorner) => (clubCorner === 'ust-sol' ? 'ust-sag' : 'ust-sol');
 
@@ -118,6 +133,13 @@ export function createLogoCompositor({ logoDir = DEFAULT_LOGO_DIR, run = execFil
             if (!marks.length) throw new Error('no logo to composite');
             const placed = [];
             for (const mark of marks) {
+                if (mark.kind === 'custom') {
+                    // A file the caller has already checked (the gateway's userImagePath), with its pixel size.
+                    if (placed.some((other) => other.corner === mark.corner)) throw new Error(`two logos in ${mark.corner}`);
+                    const box = customLogoBox({ width, height, corner: mark.corner, logoWidth: mark.width, logoHeight: mark.height });
+                    placed.push({ kind: 'custom', corner: mark.corner, variant: 'custom', brightness: null, box, file: mark.file });
+                    continue;
+                }
                 const kind = LOGO_KINDS[mark.kind];
                 if (!kind) throw new Error(`unknown logo kind ${mark.kind}`);
                 if (!LOGO_CORNERS.includes(mark.corner)) throw new Error(`unknown logo corner ${mark.corner}`);

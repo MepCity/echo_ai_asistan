@@ -497,7 +497,9 @@ olmadığını söyler ve afişi normal tasarlar. Resmi Marmara Üniversitesi lo
 (`deploy/oracle/brand/mu-logo.png`, koyu zemin için `mu-logo-dark.png`; üniversitenin kurumsal logo
 paketindeki yatay PNG'ler, değiştirilmeden) model tarafından çizilmez: `add_logo` aracı
 `universite_logosu: true` ile onu görsel genişliğinin %20'si kadar, kulüp logosundan ayrı bir
-köşeye birebir ekler.
+köşeye birebir ekler. Kullanıcının WhatsApp'tan gönderdiği bir logo (sponsor, ortak kulüp) da
+`ek_logo` ile aynı şekilde eklenir: dosya paylaşılan medya klasörlerinden olmalıdır, kendi oranıyla
+genişliğin en fazla %18'ine ve yüksekliğin %9'una sığdırılır.
 
 **Türkçe onay mesajı:** Hermes'in onay kartının ortası normalde sabit İngilizce ("MCP tool … on
 UNTRUSTED server … Arguments: {json}") ve WhatsApp'ın 1024 karakter sınırını aşınca uzun metni önce

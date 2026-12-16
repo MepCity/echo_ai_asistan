@@ -10,7 +10,7 @@ import { after, describe, it } from 'node:test';
 import { normalizeConfig } from '../src/config.js';
 import { normalizeStudio } from '../src/studio/config.js';
 import { CLUB_NAME, MESSAGES, STYLE_DIRECTIONS, buildEditPrompt, buildImagePrompt, createStudioGateway, dayOf, nearestAspect, posterText } from '../src/studio/gateway.js';
-import { LOGO_CORNERS, createLogoCompositor, logoBox, variantFor } from '../src/studio/compose.js';
+import { LOGO_CORNERS, createLogoCompositor, customLogoBox, logoBox, variantFor } from '../src/studio/compose.js';
 import { answerExcerpt, createHiggsfieldClient, parseCompact, parseCredits, parseJob, parseJobIds, rawAnswer, redactForLog } from '../src/studio/higgsfield.js';
 import { DatabaseSync } from 'node:sqlite';
 import { rawAnswerOf, recoverGeneration } from '../src/studio/recover.js';
@@ -1360,6 +1360,39 @@ describe('studio: edit_image (gpt_image_2_6 image-to-image)', () => {
             const logs = [];
             return { ...setup({ studio: { referenceDirs: [media, images] }, logs }), media, outside, root, logs };
         }
+
+        it('add_logo ek_logo: composites the logo the user sent, as it is, next to the other logos; only from the shared folders', async () => {
+            const magick = fakeMagick(0.9);
+            const logs = [];
+            const base = mediaSetup();
+            const { gateway, store } = setup({ studio: { referenceDirs: [base.media] }, logs, compositor: createLogoCompositor({ run: magick.run }) });
+            const sponsor = join(base.media, '2319263948641409.jpg');
+            writeFileSync(sponsor, JPEG);
+            const id = (await image(gateway, { baslik: 'Atölye' })).text.match(/generation_id: (gen_\w+)/)[1];
+
+            const only = await call(gateway, 'add_logo', { generation_id: id, ek_logo: sponsor });
+            assert.equal(only.isError, false, only.text);
+            assert.match(only.text, /kullanıcının gönderdiği logo \(sol alt köşe, birebir\)/);
+            assert.doesNotMatch(only.text, /kulüp logosu \(/, 'the club logo is not added again when only a sent logo is asked for');
+            let compose = magick.calls.at(-1);
+            assert.ok(compose.some((arg) => arg.endsWith('2319263948641409.jpg')), 'the sent file itself, by its real path');
+            assert.equal(compose.filter((arg) => arg === '-composite').length, 1);
+
+            const all = await call(gateway, 'add_logo', { generation_id: id, ek_logo: sponsor, universite_logosu: true, kulup_logosu: true, konum: 'alt-sag' });
+            assert.match(all.text, /gerçek kulüp logosu \(sağ alt köşe/);
+            assert.match(all.text, /Üniversitesi logosu \(sol üst köşe/);
+            assert.match(all.text, /gönderdiği logo \(sol alt köşe/);
+            compose = magick.calls.at(-1);
+            assert.equal(compose.filter((arg) => arg === '-composite').length, 3);
+
+            assert.match((await call(gateway, 'add_logo', { generation_id: id, ek_logo: sponsor, universite_logosu: true, ek_konum: 'ust-sol' })).text, /aynı köşede olamaz/);
+            assert.equal((await call(gateway, 'add_logo', { generation_id: id, ek_logo: join(base.outside, 'x.jpg') })).text, MESSAGES.referenceOutside);
+        });
+
+        it('customLogoBox keeps the logo\'s own proportions inside 18% of the width and 9% of the height', () => {
+            assert.deepEqual(customLogoBox({ width: 1000, height: 1400, corner: 'alt-sol', logoWidth: 800, logoHeight: 200 }), { x: 50, y: 1305, width: 180, height: 45 });
+            assert.deepEqual(customLogoBox({ width: 1000, height: 1400, corner: 'ust-sag', logoWidth: 300, logoHeight: 300 }), { x: 824, y: 50, width: 126, height: 126 });
+        });
 
         it('accepts the exact path Hermes passes (a JPEG under the media folder) and uploads it', async () => {
             const { gateway, higgsfield, media, clock } = mediaSetup();

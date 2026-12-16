@@ -1009,7 +1009,7 @@ export function createStudioGateway({ settings, store, higgsfield, auth = null, 
         {
             name: 'add_logo',
             description:
-                'Önceki bir görsele gerçek kulüp logosunu (PNG) birebir ekler; model çizmez, kredi harcamaz. Resmi afişlerde universite_logosu: true ile resmi Marmara Üniversitesi logosunu da ekler. Logo zeminin açık/koyu olmasına göre otomatik seçilir, görsel genişliğinin ~%12’si kadar. Modelin çizdiği logo bozuk çıktıysa ("logoyu düzelt") kullan. Asıl görsel değişmez; logolu hali ayrı saklanır ve önizleme, asıl dosya ve TryPost’a ekleme onu kullanır.',
+                'Önceki bir görsele gerçek kulüp logosunu (PNG) birebir ekler; model çizmez, kredi harcamaz. ek_logo ile kullanıcının gönderdiği bir logoyu (sponsor, ortak kulüp) da aynı şekilde birebir ekler. Her çağrı asıl görselden yeniden kurar: daha önce add_logo ile eklenmiş logolar kalsın isteniyorsa aynı çağrıda hepsini birlikte ver. Resmi afişlerde universite_logosu: true ile resmi Marmara Üniversitesi logosunu da ekler. Logo zeminin açık/koyu olmasına göre otomatik seçilir, görsel genişliğinin ~%12’si kadar. Modelin çizdiği logo bozuk çıktıysa ("logoyu düzelt") kullan. Asıl görsel değişmez; logolu hali ayrı saklanır ve önizleme, asıl dosya ve TryPost’a ekleme onu kullanır.',
             inputSchema: {
                 type: 'object',
                 properties: {
@@ -1017,6 +1017,8 @@ export function createStudioGateway({ settings, store, higgsfield, auth = null, 
                     konum: { type: 'string', enum: LOGO_CORNERS, description: 'Köşe: alt-sag (varsayılan ya da üretimdeki köşe), alt-sol, ust-sag, ust-sol.' },
                     universite_logosu: { type: 'boolean', description: 'true: resmi Marmara Üniversitesi logosunu da birebir ekler. Sadece resmi afişlerde (okulda asılacak, stant, resmi başvuru); sosyal medya görsellerinde kullanma.' },
                     universite_konum: { type: 'string', enum: LOGO_CORNERS, description: 'Üniversite logosunun köşesi. Varsayılan sol üst (kulüp logosu oradaysa sağ üst). Kulüp logosuyla aynı köşe olamaz; o köşe sade ve boş olmalı.' },
+                    ek_logo: { type: 'string', description: 'Kullanıcının WhatsApp’tan gönderdiği bir logonun yolu (sponsor, ortak kulüp gibi): Hermes’in mesajda gösterdiği yol aynen. O dosya yeniden çizilmeden, oranı bozulmadan birebir eklenir. Şeffaf PNG en iyisi; JPG ya da ekran görüntüsü kendi zeminiyle eklenir, bu yüzden aynı renkte bir zemine koy.' },
+                    ek_konum: { type: 'string', enum: LOGO_CORNERS, description: 'ek_logo’nun köşesi. Varsayılan sol alt (doluysa boş olan ilk köşe). Diğer logolarla aynı köşe olamaz.' },
                     kulup_logosu: { type: 'boolean', description: 'Varsayılan true. false: kulüp logosu eklenmez (modelin çizdiği kulüp logosu düzgünse ve sadece üniversite logosu eklenecekse); universite_logosu: true ile birlikte.' },
                     ozet: ozetProp,
                 },
@@ -1281,18 +1283,30 @@ export function createStudioGateway({ settings, store, higgsfield, auth = null, 
     // Per generation: one add_logo at a time.
     const composing = new Set();
 
-    async function addLogo({ generation_id: id, konum, universite_logosu: university = false, universite_konum: universityAt, kulup_logosu: club = true }) {
+    async function addLogo({ generation_id: id, konum, universite_logosu: university = false, universite_konum: universityAt, kulup_logosu: clubAsked, ek_logo: extra, ek_konum: extraAt }) {
+        // Only a user's logo asked for: the club logo is not added again unless asked.
+        const club = clubAsked ?? !(extra && !university);
         const row = requireGeneration(id);
         if (row.kind !== 'image') refuse(MESSAGES.notImage);
         if (row.status !== 'completed' || !row.file) refuse(MESSAGES.notReady);
         if (!compositor) refuse(MESSAGES.noCompositor);
         const corner = konum ?? row.logo_corner ?? DEFAULT_LOGO_CORNER;
         if (!LOGO_CORNERS.includes(corner)) refuse(`konum ${LOGO_CORNERS.join(', ')} olabilir.`);
-        if (!club && !university) refuse('Eklenecek logo yok: kulup_logosu ya da universite_logosu true olmalı.');
+        if (!club && !university && !extra) refuse('Eklenecek logo yok: kulup_logosu, universite_logosu ya da ek_logo verilmeli.');
         const universityCorner = university ? universityAt ?? universityCornerFor(club ? corner : null) : null;
         if (university && !LOGO_CORNERS.includes(universityCorner)) refuse(`universite_konum ${LOGO_CORNERS.join(', ')} olabilir.`);
         if (university && club && universityCorner === corner) refuse('Üniversite logosu ile kulüp logosu aynı köşede olamaz; birinin köşesini değiştir.');
         const marks = [...(club ? [{ kind: 'club', corner }] : []), ...(university ? [{ kind: 'university', corner: universityCorner }] : [])];
+        if (extra) {
+            const file = userImagePath(String(extra).trim());
+            const shape = imageSize(readFileSync(file));
+            if (!shape) refuse('Gönderilen logonun boyutunu okuyamadım; PNG ya da JPG olarak yeniden gönderilmesini iste.');
+            const taken = marks.map((mark) => mark.corner);
+            const extraCorner = extraAt ?? ['alt-sol', 'alt-sag', 'ust-sag', 'ust-sol'].find((free) => !taken.includes(free));
+            if (!LOGO_CORNERS.includes(extraCorner)) refuse(`ek_konum ${LOGO_CORNERS.join(', ')} olabilir.`);
+            if (taken.includes(extraCorner)) refuse('Gönderilen logo başka bir logoyla aynı köşede olamaz; ek_konum ile başka bir köşe ver.');
+            marks.push({ kind: 'custom', corner: extraCorner, file, width: shape.width, height: shape.height });
+        }
         const original = readFileSync(row.file);
         if (createHash('sha256').update(original).digest('hex') !== row.sha256) refuse(MESSAGES.integrity);
         const size = row.width && row.height ? { width: row.width, height: row.height } : imageSize(original);
@@ -1312,7 +1326,11 @@ export function createStudioGateway({ settings, store, higgsfield, auth = null, 
         store.update(row.id, { ...(club ? { logoCorner: corner } : {}), finalFile: made.file, finalBytes: made.bytes, finalSha256: made.sha256, finalVariant: made.variant });
         log('info', 'studio logo composited', row.id, made.marks.map((mark) => `${mark.kind}:${mark.corner}:${mark.variant}`).join(' '));
         const updated = store.get(row.id);
-        const described = made.marks.map((mark) => `${mark.kind === 'university' ? 'resmi Marmara Üniversitesi logosu' : 'gerçek kulüp logosu'} (${CORNER_NAMES[mark.corner]} köşe, ${mark.variant.endsWith('-dark') ? 'koyu zemin için açık renkli' : 'açık zemin için lacivert'})`);
+        const described = made.marks.map((mark) =>
+            mark.kind === 'custom'
+                ? `kullanıcının gönderdiği logo (${CORNER_NAMES[mark.corner]} köşe, birebir)`
+                : `${mark.kind === 'university' ? 'resmi Marmara Üniversitesi logosu' : 'gerçek kulüp logosu'} (${CORNER_NAMES[mark.corner]} köşe, ${mark.variant.endsWith('-dark') ? 'koyu zemin için açık renkli' : 'açık zemin için lacivert'})`,
+        );
         const lines = [`Eklendi: ${described.join(' ve ')}. Kredi harcanmadı. generation_id: ${row.id}`];
         if (university) lines.push('Üniversite logosunun çevresi sade ve boş olmalı; üstüne ya da hemen yanına yazı ya da desen geliyorsa kullanıcıya söyle ve başka bir köşe öner.');
         if (made.bytes <= settings.whatsappPreviewMaxMb * MB) lines.push('Kullanıcıya göstermek için cevabına ayrı bir satırda aynen şunu yaz:', `MEDIA:${exposeToHermes(updated, '-final-preview', made.file)}`);
